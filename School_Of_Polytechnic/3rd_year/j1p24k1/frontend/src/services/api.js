@@ -1,9 +1,17 @@
 import axios from 'axios';
 import { auth } from '../firebase';
 
+// Determine API base URL dynamically:
+// - On localhost: use Vite dev proxy (/api)
+// - On LAN (e.g., 192.168.x.x): hit backend directly at port 8000
+const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+const API_BASE_URL = isLocalhost
+  ? '/api'
+  : `http://${window.location.hostname}:8000/api`;
+
 // Axios instance with base URL and auth interceptor
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE_URL,
   timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
