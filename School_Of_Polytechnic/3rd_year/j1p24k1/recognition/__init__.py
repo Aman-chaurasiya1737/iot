@@ -4,7 +4,7 @@ Smart Attendance System - Recognition Engine
 AI-powered face recognition module using InsightFace.
 
 Components:
-- camera: Modular camera source (webcam / ESP32-CAM)
+- camera: USB webcam interface (local server mode only; cloud uses browser frames)
 - face_engine: InsightFace face detection and embedding extraction
 - embedding_generator: Dataset scanning and .npy embedding generation
 - recognizer: Face embedding comparison and student identification

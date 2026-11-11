@@ -1,17 +1,22 @@
 # 🚀 How to Start the App
 
-## One-Command (using start.py)
+## Option A — Docker (Recommended for deployment)
 
 ```powershell
 cd C:\Users\aman1\Desktop\IoT\School_Of_Polytechnic\3rd_year\j1p24k1
-python start.py
+
+# Build and start
+docker compose up --build
+
+# Open browser at:
+# http://localhost:8000
 ```
 
-> Press `Ctrl+C` to stop both servers.
+> Press `Ctrl+C` to stop. Data (dataset, embeddings, logs) persists via mounted volumes.
 
 ---
 
-## Manual (two terminals)
+## Option B — Local Development (two terminals)
 
 ### Terminal 1 — Backend
 
@@ -31,11 +36,11 @@ npm run dev
 
 ## URLs
 
-| Service  | URL                      |
-|----------|--------------------------|
-| Frontend | http://localhost:5173     |
-| Backend  | http://localhost:8000     |
-| API Docs | http://localhost:8000/docs|
+| Service  | Local Dev                 | Docker / Deployed        |
+|----------|---------------------------|--------------------------|
+| Frontend | http://localhost:5173     | http://localhost:8000    |
+| Backend  | http://localhost:8000     | http://localhost:8000    |
+| API Docs | http://localhost:8000/docs| http://localhost:8000/docs|
 
 ## Login Credentials
 
@@ -47,13 +52,43 @@ npm run dev
 | Student | 12401883   | Chandni@1234  |
 | Student | 12406752   | Suhaan@1234   |
 
-## ESP32-CAM Setup
+---
 
-Edit `backend/.env` and change:
+## 📷 USB Webcam Setup
+
+The system uses the **browser's webcam** (USB camera plugged into the teacher's machine).
+
+- Camera permission is requested automatically when you click **Start Session**
+- No additional configuration needed
+- Works on Render, Railway, and any cloud deployment
+
+To use a different camera index in local server mode, edit `backend/.env`:
 
 ```
-CAMERA_SOURCE=http://<YOUR_ESP32_IP>:81/stream
+CAMERA_MODE=server
+CAMERA_SOURCE=1   # 0 = first webcam, 1 = second, etc.
 ```
+
+---
+
+## ☁️ Cloud Deployment (Render / Railway)
+
+1. Push this repo to GitHub
+2. Create a new **Web Service** on [Render](https://render.com) or [Railway](https://railway.app)
+3. Set **Docker** as the build method
+4. Add these environment variables in the dashboard:
+
+```
+CAMERA_MODE=browser
+CORS_ORIGINS=https://your-app.onrender.com
+FIREBASE_CREDENTIALS_PATH=/app/serviceAccountKey.json
+```
+
+5. Upload `serviceAccountKey.json` as a secret file (Render: "Secret Files"; Railway: mount via volume)
+
+> The browser's USB webcam is used directly — cloud servers need no physical camera.
+
+---
 
 ## 📱 Mobile Access (Same WiFi)
 
@@ -66,7 +101,5 @@ Your PC's current IP: **192.168.0.101**
 |----------|-----------------------------------------|
 | Frontend | http://192.168.0.101:5173               |
 | Backend  | http://192.168.0.101:8000               |
-
-> All features work on mobile: Admin Dashboard, Add Student (auto-trains face model), Live ESP32-CAM feed, Attendance Sessions, etc.
 
 > **Note:** If your PC's IP changes, update `CORS_ORIGINS` in `backend/.env` with the new IP.

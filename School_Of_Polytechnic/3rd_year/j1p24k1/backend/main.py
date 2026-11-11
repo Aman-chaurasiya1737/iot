@@ -22,6 +22,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 
 # Add project root to Python path so 'recognition' package is importable
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -147,8 +149,14 @@ async def websocket_attendance(websocket: WebSocket):
     """
     WebSocket endpoint for live attendance streaming.
 
-    Sends real-time frames with face recognition results
-    and student recognition notifications to the frontend.
+    In browser camera mode (CAMERA_MODE=browser):
+      - Receives binary JPEG frames from the browser's getUserMedia().
+      - Runs face recognition on each frame.
+      - Broadcasts annotated frame + recognition results back to all clients.
+
+    In server camera mode (CAMERA_MODE=server):
+      - Receives text ping/control messages only.
+      - Frame broadcasting is done by the background recognition loop.
     """
     await websocket.accept()
     attendance_service.register_ws_client(websocket)
@@ -156,10 +164,15 @@ async def websocket_attendance(websocket: WebSocket):
 
     try:
         while True:
-            # Keep connection alive; receive any client messages
-            data = await websocket.receive_text()
-            # Client can send control messages if needed
-            logger.debug(f"WebSocket received: {data}")
+            # Receive either binary frame data or text control messages
+            message = await websocket.receive()
+
+            if message["type"] == "websocket.receive":
+                if message.get("bytes"):  # Binary frame from browser camera
+                    await attendance_service.process_browser_frame(message["bytes"])
+                elif message.get("text"):  # Text control message
+                    logger.debug(f"WebSocket control: {message['text']}")
+
     except WebSocketDisconnect:
         logger.info("WebSocket client disconnected")
     except Exception as e:
@@ -176,6 +189,7 @@ async def health_check():
     return {
         "status": "healthy",
         "version": settings.APP_VERSION,
+        "camera_mode": settings.CAMERA_MODE,
         "face_engine_ready": face_engine.is_ready,
         "embeddings_loaded": recognizer.student_count,
         "session_active": attendance_service.session_manager.is_session_active(),
@@ -184,9 +198,32 @@ async def health_check():
 
 @app.get("/")
 async def root():
-    """Root endpoint."""
+    """Root endpoint — serves frontend in production, or API info in dev."""
+    dist_dir = Path(settings.FRONTEND_DIST_DIR)
+    index_html = dist_dir / "index.html"
+    if index_html.exists():
+        return FileResponse(str(index_html))
     return {
         "message": f"Welcome to {settings.APP_NAME}",
         "version": settings.APP_VERSION,
+        "camera_mode": settings.CAMERA_MODE,
         "docs": "/docs",
     }
+
+
+# ── Serve built frontend static files ───────────────────────
+# Mount AFTER all API routes so they don't shadow /api/* endpoints
+_dist_dir = Path(settings.FRONTEND_DIST_DIR)
+if _dist_dir.exists():
+    # Serve JS/CSS/assets
+    app.mount("/assets", StaticFiles(directory=str(_dist_dir / "assets")), name="assets")
+    logger.info(f"Serving frontend static files from: {_dist_dir}")
+
+    # SPA fallback — any unknown path returns index.html for client-side routing
+    @app.get("/{full_path:path}")
+    async def spa_fallback(full_path: str):
+        """Serve React SPA for all non-API routes."""
+        index_html = _dist_dir / "index.html"
+        if index_html.exists():
+            return FileResponse(str(index_html))
+        return {"detail": "Frontend not built yet"}

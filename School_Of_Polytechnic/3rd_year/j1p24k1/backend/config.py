@@ -7,7 +7,6 @@ All values can be overridden via environment variables or .env file.
 
 import os
 from pathlib import Path
-from typing import Union
 from pydantic_settings import BaseSettings
 
 # Project root directory (parent of backend/)
@@ -30,8 +29,10 @@ class Settings(BaseSettings):
     FIREBASE_STORAGE_BUCKET: str = "smart-attendance-system-fd24c.firebasestorage.app"
 
     # ── Camera ───────────────────────────────────────────────
-    # Use integer for webcam index, or string URL for ESP32-CAM
-    CAMERA_SOURCE: str = "0"
+    # 'browser' = frames come from browser getUserMedia via WebSocket (cloud-safe)
+    # 'server'  = open physical webcam on the server (local only, not for cloud)
+    CAMERA_MODE: str = "browser"
+    CAMERA_SOURCE: int = 0  # Webcam index (used only in server mode)
 
     # ── Face Recognition ─────────────────────────────────────
     DATASET_DIR: str = str(PROJECT_ROOT / "dataset")
@@ -39,6 +40,10 @@ class Settings(BaseSettings):
     SIMILARITY_THRESHOLD: float = 0.5
     INSIGHTFACE_MODEL: str = "buffalo_l"
     DET_SIZE: int = 640
+
+    # ── Frontend Static Files ────────────────────────────────
+    # Path to the built frontend dist directory (served by backend in production)
+    FRONTEND_DIST_DIR: str = str(PROJECT_ROOT / "frontend" / "dist")
 
     # ── Attendance Session ───────────────────────────────────
     SESSION_DURATION_MINUTES: int = 5
@@ -51,12 +56,9 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
     @property
-    def camera_source_parsed(self) -> Union[int, str]:
-        """Parse camera source — returns int for webcam, str for URL."""
-        try:
-            return int(self.CAMERA_SOURCE)
-        except ValueError:
-            return self.CAMERA_SOURCE
+    def camera_source_parsed(self) -> int:
+        """Return webcam index (always an integer)."""
+        return int(self.CAMERA_SOURCE)
 
     @property
     def cors_origins_list(self) -> list:

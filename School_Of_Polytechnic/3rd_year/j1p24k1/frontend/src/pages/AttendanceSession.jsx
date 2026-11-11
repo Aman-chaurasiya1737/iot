@@ -51,8 +51,12 @@ export default function AttendanceSession() {
     recognizedStudents,
     sessionInfo,
     isSessionActive,
+    cameraError,
+    localVideoRef,
     connect,
     disconnect,
+    startBrowserCamera,
+    stopBrowserCamera,
     resetSession,
   } = useAttendance();
 
@@ -132,6 +136,8 @@ export default function AttendanceSession() {
     setSessionStopped(false);
     try {
       resetSession();
+      // Start browser camera FIRST so frames are ready when session opens
+      await startBrowserCamera();
       await startAttendance(subjectId);
       setSessionStarted(true);
       setSnackbar({ open: true, message: '🚀 Live facial recognition session started!' });
@@ -139,6 +145,7 @@ export default function AttendanceSession() {
       const msg =
         err.response?.data?.detail || err.message || 'Failed to start attendance session';
       setError(msg);
+      stopBrowserCamera();
     } finally {
       setLoading(false);
     }
@@ -147,6 +154,7 @@ export default function AttendanceSession() {
   const handleStop = async () => {
     setLoading(true);
     try {
+      stopBrowserCamera();
       await stopAttendance();
       setSessionStarted(false);
       setSessionStopped(true);
@@ -382,6 +390,13 @@ export default function AttendanceSession() {
         </Alert>
       )}
 
+      {/* Camera error banner */}
+      {cameraError && (
+        <Alert severity="warning" sx={{ mb: 3, borderRadius: 2 }}>
+          📷 {cameraError}
+        </Alert>
+      )}
+
       {error && (
         <Alert severity="error" onClose={() => setError('')} sx={{ mb: 3, borderRadius: 2 }}>
           {error}
@@ -399,7 +414,12 @@ export default function AttendanceSession() {
         <Grid item xs={12} md={8}>
           <Card sx={{ height: '100%', border: '1px solid #e0f2fe', bgcolor: '#ffffff' }}>
             <CardContent sx={{ p: 2.5 }}>
-              <LiveFeed frame={currentFrame} isActive={sessionStarted} />
+              <LiveFeed
+                frame={currentFrame}
+                isActive={sessionStarted}
+                localVideoRef={localVideoRef}
+                cameraError={cameraError}
+              />
             </CardContent>
           </Card>
         </Grid>

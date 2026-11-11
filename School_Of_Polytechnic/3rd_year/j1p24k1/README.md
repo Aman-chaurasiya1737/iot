@@ -83,7 +83,7 @@ j1p24k1/
 │       └── helpers.py          # CSV export, date formatting
 │
 ├── recognition/                # AI face recognition engine
-│   ├── camera.py               # Modular camera (webcam / ESP32)
+│   ├── camera.py               # USB webcam interface (local server mode)
 │   ├── face_engine.py          # InsightFace wrapper
 │   ├── embedding_generator.py  # Dataset → .npy embeddings
 │   ├── recognizer.py           # Embedding comparison
@@ -266,18 +266,47 @@ See [docs/API.md](docs/API.md) for complete API documentation.
 
 ---
 
-## 📷 Switching to ESP32-CAM
+## 📷 Camera Architecture
 
-The camera module is modular. To switch from webcam to ESP32-CAM:
+The system uses **browser-based webcam streaming** for cloud compatibility:
 
-1. Edit `backend/.env`:
-   ```
-   CAMERA_SOURCE=http://192.168.1.100:81/stream
-   ```
+```
+Teacher's Browser (USB webcam)      Cloud Backend
+┌──────────────────────────┐        ┌──────────────────────────────┐
+│  getUserMedia() → canvas │─JPEG──>│  WebSocket receives frame    │
+│  10fps frame streaming   │        │  InsightFace face detection  │
+│  ← annotated result back │<───────│  → returns annotated JPEG    │
+└──────────────────────────┘        └──────────────────────────────┘
+```
 
-2. That's it! The system will use the ESP32 stream URL instead of the local webcam.
+To use a physical webcam attached to the server (local only):
+```
+# backend/.env
+CAMERA_MODE=server
+CAMERA_SOURCE=0    # webcam device index
+```
 
 ---
+
+## 🐳 Docker Deployment
+
+### Build and run locally:
+```bash
+docker compose up --build
+# Open: http://localhost:8000
+```
+
+### Deploy to Render / Railway:
+1. Push to GitHub
+2. Create a Web Service → select **Docker** build method
+3. Set environment variables:
+   ```
+   CAMERA_MODE=browser
+   CORS_ORIGINS=https://your-app.onrender.com
+   ```
+4. Mount `serviceAccountKey.json` as a secret file
+
+> Single-container deployment: backend serves the built React frontend at `/`.
 
 ## 🔧 Tech Stack
 

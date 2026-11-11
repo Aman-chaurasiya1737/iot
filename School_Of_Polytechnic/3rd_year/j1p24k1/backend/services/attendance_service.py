@@ -19,13 +19,18 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Optional, Set
 
+import numpy as np
+
 from backend.config import settings
 from backend.firebase.firebase_init import get_firestore
 from backend.services.student_service import StudentService
-from recognition.camera import CameraSource
 from recognition.face_engine import FaceEngine
 from recognition.recognizer import FaceRecognizer
 from recognition.session_manager import SessionManager, SessionStatus
+
+# Only import CameraSource when server mode is active
+if settings.CAMERA_MODE == "server":
+    from recognition.camera import CameraSource
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +78,9 @@ class AttendanceService:
         # Set session end callback
         self.session_manager.set_on_session_end(self._on_session_end)
 
-        logger.info("AttendanceService initialized")
+        logger.info(
+            f"AttendanceService initialized. Camera mode: {settings.CAMERA_MODE.upper()}"
+        )
 
     def _refresh_student_names(self) -> None:
         """Refresh the student name lookup cache from Firestore."""
@@ -149,10 +156,20 @@ class AttendanceService:
         # Refresh student name cache
         self._refresh_student_names()
 
-        # Open camera
-        self.camera = CameraSource(source=settings.camera_source_parsed)
-        if not self.camera.open():
-            raise RuntimeError("Failed to open camera. Check camera connection.")
+        # In server mode: open the physical camera and start recognition loop.
+        # In browser mode: camera is handled by the browser; frames arrive via WebSocket.
+        if settings.CAMERA_MODE == "server":
+            self.camera = CameraSource(source=settings.camera_source_parsed)
+            if not self.camera.open():
+                raise RuntimeError(
+                    "Failed to open webcam. Check that a USB camera is connected "
+                    "and CAMERA_SOURCE index is correct."
+                )
+        else:
+            logger.info(
+                "Browser camera mode — USB webcam will be streamed by the browser."
+            )
+            self.camera = None
 
         # Create session
         session_id = f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
@@ -164,20 +181,22 @@ class AttendanceService:
                 teacher_id=teacher_id,
             )
         except RuntimeError as e:
-            self.camera.release()
+            if self.camera:
+                self.camera.release()
             raise e
 
         # Save session to Firestore
         self._save_session_to_firestore(session)
 
-        # Start recognition loop in background thread
-        self._stop_event.clear()
-        self._recognition_thread = threading.Thread(
-            target=self._recognition_loop,
-            daemon=True,
-            name="recognition-loop",
-        )
-        self._recognition_thread.start()
+        # Start recognition loop only in server mode
+        if settings.CAMERA_MODE == "server":
+            self._stop_event.clear()
+            self._recognition_thread = threading.Thread(
+                target=self._recognition_loop,
+                daemon=True,
+                name="recognition-loop",
+            )
+            self._recognition_thread.start()
 
         logger.info(f"Attendance session started: {session_id}")
         return self.session_manager.get_session_info()
@@ -331,6 +350,85 @@ class AttendanceService:
             })
         except Exception as e:
             logger.debug(f"Frame send error: {e}")
+
+    async def process_browser_frame(self, frame_bytes: bytes) -> None:
+        """
+        Process a raw JPEG frame sent by the browser over WebSocket.
+
+        Called in browser camera mode when the frontend streams frames
+        from the teacher's USB webcam via getUserMedia().
+
+        Args:
+            frame_bytes: Raw JPEG bytes from the browser.
+        """
+        if not self.session_manager.is_session_active():
+            return
+        if not self.face_engine or not self.face_engine.is_ready:
+            return
+
+        try:
+            # Decode JPEG bytes → numpy array
+            np_arr = np.frombuffer(frame_bytes, dtype=np.uint8)
+            frame = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+            if frame is None:
+                return
+
+            # Detect and recognize faces
+            detected_faces = self.face_engine.detect_faces(frame)
+            face_results = []
+
+            for face in detected_faces:
+                reg_number, confidence = self.recognizer.identify(face.embedding)
+                is_known = reg_number != "UNKNOWN"
+                student_name = self._student_names.get(reg_number, reg_number)
+
+                face_info = {
+                    "bbox": face.bbox.tolist(),
+                    "name": student_name if is_known else "UNKNOWN",
+                    "registrationNumber": reg_number,
+                    "confidence": confidence,
+                    "is_known": is_known,
+                }
+                face_results.append(face_info)
+
+                # Mark attendance if known and not already marked
+                if is_known and not self.session_manager.is_already_marked(reg_number):
+                    marked = self.session_manager.mark_student(
+                        registration_number=reg_number,
+                        name=student_name,
+                        confidence=confidence,
+                        frame_number=0,
+                    )
+                    if marked:
+                        self._save_attendance_record(reg_number, student_name, confidence)
+                        await self._broadcast_ws({
+                            "type": "student_recognized",
+                            "data": {
+                                "registrationNumber": reg_number,
+                                "name": student_name,
+                                "confidence": round(confidence, 4),
+                                "time": datetime.now().strftime("%H:%M:%S"),
+                                "isNew": True,
+                            },
+                        })
+
+            # Draw annotations and broadcast annotated frame back to browser
+            annotated_frame = self.face_engine.draw_results(frame, face_results)
+            _, buffer = cv2.imencode(".jpg", annotated_frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            frame_b64 = base64.b64encode(buffer).decode("utf-8")
+
+            await self._broadcast_ws({
+                "type": "frame",
+                "data": {
+                    "frame": frame_b64,
+                    "faces": face_results,
+                    "sessionInfo": self.session_manager.get_session_info(),
+                },
+            })
+
+        except Exception as e:
+            logger.error(f"Browser frame processing error: {e}")
+
 
     def _save_session_to_firestore(self, session) -> None:
         """Save a new attendance session document to Firestore and local store."""

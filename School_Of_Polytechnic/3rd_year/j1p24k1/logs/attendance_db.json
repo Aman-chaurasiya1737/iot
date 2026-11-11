@@ -18,7 +18,7 @@
       "email": "12345@faculty.school.com",
       "role": "teacher",
       "assignedClasses": 20,
-      "completedClasses": 0
+      "completedClasses": 2
     }
   },
   "students": {
@@ -64,8 +64,173 @@
       "code": "IOT301"
     }
   },
-  "sessions": [],
-  "attendance": [],
+  "sessions": [
+    {
+      "sessionId": "session_20260925_130128_c61e89",
+      "subjectId": "IOT301",
+      "teacherId": "12345",
+      "startTime": "2026-09-25T13:01:28.934261",
+      "endTime": "2026-09-25T13:06:28.934261",
+      "status": "active"
+    },
+    {
+      "sessionId": "session_20260924_155930_19f054",
+      "subjectId": "IOT301",
+      "teacherId": "12345",
+      "startTime": "2026-09-24T15:59:30.888026",
+      "endTime": "2026-09-24T15:59:30.888026",
+      "status": "completed",
+      "markedCount": 3
+    },
+    {
+      "sessionId": "session_20260924_155912_528540",
+      "subjectId": "IOT301",
+      "teacherId": "12345",
+      "startTime": "2026-09-24T15:59:12.072782",
+      "endTime": "2026-09-24T16:04:12.072782",
+      "status": "stopped",
+      "markedCount": 3
+    },
+    {
+      "sessionId": "session_20260924_155809_e7b9fb",
+      "subjectId": "IOT301",
+      "teacherId": "12345",
+      "startTime": "2026-09-24T15:58:09.892778",
+      "endTime": "2026-09-24T16:03:09.892778",
+      "status": "stopped",
+      "markedCount": 1
+    },
+    {
+      "sessionId": "session_20260920_204527_f4fbf9",
+      "subjectId": "IOT301",
+      "teacherId": "12345",
+      "startTime": "2026-09-20T20:45:27.048081",
+      "endTime": "2026-09-20T20:45:27.048081",
+      "status": "completed",
+      "markedCount": 1
+    },
+    {
+      "sessionId": "session_20260920_204454_615d5c",
+      "subjectId": "IOT301",
+      "teacherId": "12345",
+      "startTime": "2026-09-20T20:44:54.494916",
+      "endTime": "2026-09-20T20:49:54.494916",
+      "status": "stopped",
+      "markedCount": 1
+    }
+  ],
+  "attendance": [
+    {
+      "studentId": "12407347",
+      "studentName": "Aman Chaurasiya",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260925_130128_c61e89",
+      "date": "2026-09-25",
+      "time": "13:01:30",
+      "status": "present",
+      "confidence": 0.7479,
+      "id": "att_12407347_1790341290"
+    },
+    {
+      "id": "att_12407347_session_20260924_155930_19f054",
+      "studentId": "12407347",
+      "studentName": "Aman Chaurasiya",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260924_155930_19f054",
+      "date": "2026-09-24",
+      "time": "15:59:12",
+      "status": "present",
+      "confidence": 0.654
+    },
+    {
+      "id": "att_12401883_session_20260924_155930_19f054",
+      "studentId": "12401883",
+      "studentName": "Chandni Singh",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260924_155930_19f054",
+      "date": "2026-09-24",
+      "time": "15:59:14",
+      "status": "present",
+      "confidence": 0.5062
+    },
+    {
+      "id": "att_12406752_session_20260924_155930_19f054",
+      "studentId": "12406752",
+      "studentName": "Suhaan Mittal",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260924_155930_19f054",
+      "date": "2026-09-24",
+      "time": "15:59:23",
+      "status": "present",
+      "confidence": 0.5338
+    },
+    {
+      "studentId": "12406752",
+      "studentName": "Suhaan Mittal",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260924_155912_528540",
+      "date": "2026-09-24",
+      "time": "15:59:23",
+      "status": "present",
+      "confidence": 0.5338,
+      "id": "att_12406752_1790245763"
+    },
+    {
+      "studentId": "12401883",
+      "studentName": "Chandni Singh",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260924_155912_528540",
+      "date": "2026-09-24",
+      "time": "15:59:14",
+      "status": "present",
+      "confidence": 0.5062,
+      "id": "att_12401883_1790245754"
+    },
+    {
+      "studentId": "12407347",
+      "studentName": "Aman Chaurasiya",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260924_155912_528540",
+      "date": "2026-09-24",
+      "time": "15:59:12",
+      "status": "present",
+      "confidence": 0.654,
+      "id": "att_12407347_1790245752"
+    },
+    {
+      "studentId": "12407347",
+      "studentName": "Aman Chaurasiya",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260924_155809_e7b9fb",
+      "date": "2026-09-24",
+      "time": "15:58:35",
+      "status": "present",
+      "confidence": 0.6245,
+      "id": "att_12407347_1790245715"
+    },
+    {
+      "id": "att_12407347_session_20260920_204527_f4fbf9",
+      "studentId": "12407347",
+      "studentName": "Aman Chaurasiya",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260920_204527_f4fbf9",
+      "date": "2026-09-20",
+      "time": "20:45:02",
+      "status": "present",
+      "confidence": 0.501
+    },
+    {
+      "studentId": "12407347",
+      "studentName": "Aman Chaurasiya",
+      "subjectId": "IOT301",
+      "sessionId": "session_20260920_204454_615d5c",
+      "date": "2026-09-20",
+      "time": "20:45:02",
+      "status": "present",
+      "confidence": 0.501,
+      "id": "att_12407347_1789917302"
+    }
+  ],
   "users": {
     "admin": {
       "uid": "admin",

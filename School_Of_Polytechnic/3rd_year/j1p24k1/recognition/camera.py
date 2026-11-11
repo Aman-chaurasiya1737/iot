@@ -1,21 +1,20 @@
 """
-Modular Camera Module
-======================
-Provides a unified camera interface that can switch between:
-  - Local webcam (cv2.VideoCapture index)
-  - ESP32-CAM HTTP stream URL
+USB Webcam Camera Module
+=========================
+Provides a thread-safe USB webcam interface using OpenCV.
 
-To switch to ESP32-CAM, simply change the source:
-    camera = CameraSource(source="http://<ESP32_IP>/stream")
+Only a local webcam index (integer) is supported.
+Browser-based webcam streaming is handled separately via WebSocket frames.
 
 Thread-safe frame capture is provided for non-blocking reads.
 """
 
 import cv2
 import logging
+import platform
 import threading
 import time
-from typing import Optional, Tuple, Union
+from typing import Optional, Tuple
 import numpy as np
 
 logger = logging.getLogger(__name__)
@@ -23,34 +22,34 @@ logger = logging.getLogger(__name__)
 
 class CameraSource:
     """
-    Modular camera abstraction.
+    USB webcam camera abstraction.
 
-    Supports:
-        - Integer index for local webcam (default: 0)
-        - String URL for IP camera / ESP32-CAM stream
+    Supports a physical camera index (integer, default 0).
+    Used only in local/server mode where a physical camera is attached.
+    In cloud deployments, camera input comes from the browser via WebSocket.
 
     Usage:
-        cam = CameraSource(source=0)        # Laptop webcam
-        cam = CameraSource(source="http://192.168.1.100:81/stream")  # ESP32-CAM
+        cam = CameraSource(source=0)   # First USB webcam
+        cam = CameraSource(source=1)   # Second USB webcam
     """
 
     def __init__(
         self,
-        source: Union[int, str] = 0,
+        source: int = 0,
         width: int = 640,
         height: int = 480,
         fps: int = 30,
     ):
         """
-        Initialize camera source.
+        Initialize USB webcam source.
 
         Args:
-            source: Camera index (int) or stream URL (str).
+            source: Camera device index (integer).
             width: Desired frame width.
             height: Desired frame height.
             fps: Desired frames per second.
         """
-        self.source = source
+        self.source = int(source)  # Always an integer index
         self.width = width
         self.height = height
         self.fps = fps
@@ -64,30 +63,29 @@ class CameraSource:
 
     def open(self) -> bool:
         """
-        Open the camera connection.
+        Open the USB webcam connection.
 
         Returns:
             True if camera opened successfully, False otherwise.
         """
         try:
-            logger.info(f"Opening camera source: {self.source}")
+            logger.info(f"Opening USB webcam at index: {self.source}")
 
-            if isinstance(self.source, str):
-                # ESP32-CAM or IP camera stream
-                self._capture = cv2.VideoCapture(self.source)
-            else:
-                # Local webcam
+            # Use DirectShow backend on Windows for lower latency;
+            # fall back to default backend on Linux/macOS (Docker containers).
+            if platform.system() == "Windows":
                 self._capture = cv2.VideoCapture(self.source, cv2.CAP_DSHOW)
+            else:
+                self._capture = cv2.VideoCapture(self.source)
 
             if not self._capture.isOpened():
-                logger.error(f"Failed to open camera source: {self.source}")
+                logger.error(f"Failed to open webcam at index: {self.source}")
                 return False
 
-            # Set camera properties for local webcam
-            if isinstance(self.source, int):
-                self._capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-                self._capture.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-                self._capture.set(cv2.CAP_PROP_FPS, self.fps)
+            # Configure resolution and frame rate
+            self._capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+            self._capture.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+            self._capture.set(cv2.CAP_PROP_FPS, self.fps)
 
             # Start background frame capture thread
             self._running = True
@@ -95,12 +93,12 @@ class CameraSource:
             self._thread.start()
 
             logger.info(
-                f"Camera opened successfully. Resolution: {self.width}x{self.height}"
+                f"Webcam opened successfully. Resolution: {self.width}x{self.height}"
             )
             return True
 
         except Exception as e:
-            logger.error(f"Error opening camera: {e}")
+            logger.error(f"Error opening webcam: {e}")
             return False
 
     def _capture_loop(self) -> None:
