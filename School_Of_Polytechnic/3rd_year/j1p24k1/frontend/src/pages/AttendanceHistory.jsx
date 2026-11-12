@@ -25,39 +25,28 @@ export default function AttendanceHistory() {
   const { user } = useAuth();
   const [records, setRecords] = useState([]);
   const [subjects, setSubjects] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  // Filters
   const [filterSubject, setFilterSubject] = useState('');
   const [filterDate, setFilterDate] = useState('');
 
   useEffect(() => {
-    loadSubjects();
-    loadHistory();
-  }, []);
+    if (!user) return;
+    const teacherId = user.role === 'admin' ? undefined : (user.registrationNumber || user.uid);
+    getSubjects(teacherId)
+      .then((res) => setSubjects(res.subjects || []))
+      .catch((err) => console.error('Error loading subjects:', err));
 
-  const loadSubjects = async () => {
-    try {
-      const res = await getSubjects(user?.uid);
-      setSubjects(res.subjects || []);
-    } catch (err) {
-      console.error('Error loading subjects:', err);
-    }
-  };
+    loadHistory();
+  }, [user]);
 
   const loadHistory = async () => {
-    setLoading(true);
     try {
       const params = {};
       if (filterSubject) params.subjectId = filterSubject;
       if (filterDate) params.date = filterDate;
-
       const res = await getAttendanceHistory(params);
       setRecords(res.records || []);
     } catch (err) {
       console.error('Error loading history:', err);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -70,10 +59,6 @@ export default function AttendanceHistory() {
     } catch (err) {
       console.error('Export error:', err);
     }
-  };
-
-  const handleFilter = () => {
-    loadHistory();
   };
 
   return (
@@ -96,17 +81,13 @@ export default function AttendanceHistory() {
             borderColor: '#0284c7',
             color: '#0284c7',
             bgcolor: '#f0f9ff',
-            '&:hover': {
-              borderColor: '#0369a1',
-              bgcolor: '#e0f2fe',
-            },
+            '&:hover': { borderColor: '#0369a1', bgcolor: '#e0f2fe' },
           }}
         >
           Export CSV
         </Button>
       </Box>
 
-      {/* Filters */}
       <Card sx={{ mb: 3 }}>
         <CardContent sx={{ p: 3 }}>
           <Grid container spacing={2} alignItems="center">
@@ -139,12 +120,7 @@ export default function AttendanceHistory() {
               />
             </Grid>
             <Grid item xs={12} sm={4}>
-              <Button
-                variant="contained"
-                startIcon={<FilterIcon />}
-                onClick={handleFilter}
-                fullWidth
-              >
+              <Button variant="contained" startIcon={<FilterIcon />} onClick={loadHistory} fullWidth>
                 Apply Filters
               </Button>
             </Grid>
@@ -152,7 +128,6 @@ export default function AttendanceHistory() {
         </CardContent>
       </Card>
 
-      {/* Records Table */}
       <Card>
         <CardContent sx={{ p: 2 }}>
           <AttendanceTable records={records} />

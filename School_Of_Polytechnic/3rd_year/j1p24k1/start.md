@@ -9,7 +9,7 @@ cd C:\Users\aman1\Desktop\IoT\School_Of_Polytechnic\3rd_year\j1p24k1
 docker compose up --build
 
 # Open browser at:
-# http://localhost:8000
+# http://localhost:8d000
 ```
 
 > Press `Ctrl+C` to stop. Data (dataset, embeddings, logs) persists via mounted volumes.

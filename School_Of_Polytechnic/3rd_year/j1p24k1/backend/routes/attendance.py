@@ -1,23 +1,33 @@
 """
 Attendance Routes
 ==================
-API endpoints for attendance session management and history.
+Serverless-compatible API endpoints for:
+- Starting/stopping/submitting sessions (multi-session + overlapping-class safe)
+- Stateless HTTP frame recognition (AWS Lambda + API Gateway compatible)
+- Manual overrides & history / stats / CSV export with strict RBAC & IDOR protection
 """
 
 import asyncio
+import base64
 import logging
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Depends, Query
+
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 
+from backend.config import settings
 from backend.models.schemas import (
     AttendanceStartRequest,
-    AttendanceSessionResponse,
-    MessageResponse,
+    AttendanceStopRequest,
+    AttendanceSubmitRequest,
+    ManualMarkRequest,
+    RecognizeFrameBase64Request,
 )
-from backend.services.auth_service import verify_firebase_token, require_role
 from backend.services.attendance_service import attendance_service
-from backend.utils.helpers import export_attendance_csv
+from backend.services.auth_service import require_role, verify_firebase_token
+from backend.services.repository import repo
+from backend.utils.helpers import export_attendance_csv, parse_date
+from backend.utils.security import sanitize_filename_part, validate_registration_number
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/attendance", tags=["Attendance"])
@@ -25,48 +35,42 @@ router = APIRouter(prefix="/api/attendance", tags=["Attendance"])
 
 @router.post("/start")
 async def start_attendance(
-    request: AttendanceStartRequest,
+    body: AttendanceStartRequest,
     user=Depends(require_role("teacher")),
 ):
-    """
-    Start a new attendance session.
-
-    Opens the camera and begins face recognition for 5 minutes.
-    Only teachers can start sessions.
-    """
+    """Start a new attendance session for a subject."""
     try:
-        loop = asyncio.get_event_loop()
-        result = attendance_service.start_session(
-            subject_id=request.subject_id,
-            teacher_id=user["uid"],
+        loop = asyncio.get_running_loop()
+        session = attendance_service.start_session(
+            subject_id=body.subject_id,
+            teacher_user=user,
+            duration_minutes=body.duration_minutes,
             event_loop=loop,
         )
         return {
             "success": True,
             "message": "Attendance session started",
-            "session": result,
+            "session": session,
         }
-    except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        logger.error(f"Failed to start attendance: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to start session: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception(f"Failed to start attendance: {exc}")
+        raise HTTPException(
+            status_code=500,
+            detail=str(exc) if settings.DEBUG else "Failed to start attendance session.",
+        )
 
 
 @router.post("/stop")
 async def stop_attendance(
+    body: Optional[AttendanceStopRequest] = Body(default=None),
     user=Depends(require_role("teacher")),
 ):
-    """
-    Stop the current attendance session.
-
-    Stops the camera and recognition loop.
-    """
+    """Stop an active attendance session."""
     try:
-        result = attendance_service.stop_session()
-        if result is None:
-            raise HTTPException(status_code=400, detail="No active session to stop")
-
+        session_id = body.session_id if body else None
+        result = attendance_service.stop_session(teacher_user=user, session_id=session_id)
         return {
             "success": True,
             "message": "Attendance session stopped",
@@ -74,77 +78,104 @@ async def stop_attendance(
         }
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error(f"Failed to stop attendance: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.exception(f"Failed to stop attendance: {exc}")
+        raise HTTPException(
+            status_code=500,
+            detail=str(exc) if settings.DEBUG else "Failed to stop attendance session.",
+        )
+
+
+@router.post("/recognize-frame")
+async def recognize_frame_upload(
+    file: UploadFile = File(...),
+    sessionId: Optional[str] = Form(default=None),
+    includeAnnotated: bool = Form(default=False),
+    user=Depends(require_role("teacher")),
+):
+    """
+    Stateless HTTP endpoint for live browser webcam frame recognition.
+    Designed for AWS Lambda + API Gateway HTTP API (no persistent WebSocket required).
+    """
+    frame_bytes = await file.read()
+    if not frame_bytes:
+        raise HTTPException(status_code=400, detail="Empty frame payload.")
+    return await attendance_service.process_frame_bytes(
+        frame_bytes=frame_bytes,
+        teacher_user=user,
+        session_id=sessionId,
+        include_annotated_frame=includeAnnotated,
+    )
+
+
+@router.post("/recognize-frame-json")
+async def recognize_frame_json(
+    body: RecognizeFrameBase64Request,
+    user=Depends(require_role("teacher")),
+):
+    """Alternative JSON base64 frame recognition endpoint."""
+    raw = body.frame_base64.split(",", 1)[-1]
+    try:
+        frame_bytes = base64.b64decode(raw, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 image payload.")
+
+    return await attendance_service.process_frame_bytes(
+        frame_bytes=frame_bytes,
+        teacher_user=user,
+        session_id=body.session_id,
+        include_annotated_frame=False,
+    )
 
 
 @router.post("/mark-manual")
 async def mark_student_manual(
-    data: dict,
+    body: ManualMarkRequest,
     user=Depends(require_role("teacher")),
 ):
-    """Manually mark a student present (for teacher override or quick testing)."""
-    try:
-        from backend.services.student_service import StudentService
-        from datetime import datetime
-        student_names = StudentService.get_name_map()
-        reg_number = data.get("registrationNumber", "12401883")
-        subject_id = data.get("subjectId", "IOT301")
-        student_name = student_names.get(reg_number, f"Student {reg_number}")
+    """Manually mark a student's attendance in an unfinalized session."""
+    result = attendance_service.mark_manual(
+        registration_number=body.registration_number,
+        subject_id=body.subject_id,
+        teacher_user=user,
+        session_id=body.session_id,
+        status=body.status,
+    )
+    return {
+        "success": True,
+        "message": f"Successfully marked {result['student']['name']} ({result['student']['registrationNumber']}) {body.status}.",
+        **result,
+    }
 
-        # Mark in active session if running
-        if attendance_service.session_manager.is_session_active():
-            attendance_service.session_manager.mark_student(
-                registration_number=reg_number,
-                name=student_name,
-                confidence=0.95,
-                frame_number=0,
-            )
 
-        # Save record
-        attendance_service._save_attendance_record(
-            reg_number=reg_number,
-            name=student_name,
-            confidence=0.96,
-            subject_id=subject_id,
-        )
-
-        # Broadcast via WebSocket if clients connected
-        attendance_service._broadcast_from_thread({
-            "type": "student_recognized",
-            "data": {
-                "registrationNumber": reg_number,
-                "name": student_name,
-                "confidence": 0.96,
-                "time": datetime.now().strftime("%H:%M:%S"),
-                "isNew": True,
-            },
-        })
-
-        return {
-            "success": True,
-            "message": f"Successfully marked attendance for {student_name} ({reg_number})",
-            "student": {"registrationNumber": reg_number, "name": student_name},
-        }
-    except Exception as e:
-        logger.error(f"Manual mark error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+@router.post("/session/submit")
+async def submit_attendance_session(
+    body: AttendanceSubmitRequest,
+    user=Depends(require_role("teacher")),
+):
+    """Idempotently finalize an attendance session and update professor lecture metrics."""
+    records_payload = [r.model_dump(by_alias=True) for r in body.records]
+    result = attendance_service.submit_session(
+        subject_id=body.subject_id,
+        records=records_payload,
+        teacher_user=user,
+        session_id=body.session_id,
+        mark_absent_remaining=body.mark_absent_remaining,
+    )
+    return {
+        "success": True,
+        "message": f"Attendance finalized! {result['markedCount']} student(s) marked present.",
+        **result,
+    }
 
 
 @router.get("/status")
 async def get_session_status(
-    user=Depends(verify_firebase_token),
+    session_id: Optional[str] = Query(None, alias="sessionId"),
+    user=Depends(require_role("teacher")),
 ):
-    """Get the current attendance session status."""
-    info = attendance_service.session_manager.get_session_info()
-    is_active = attendance_service.session_manager.is_session_active()
-
-    return {
-        "active": is_active,
-        "session": info,
-        "results": attendance_service.session_manager.get_session_results() if is_active else [],
-    }
+    """Get current attendance session status (scoped to requesting teacher or specified sessionId)."""
+    return attendance_service.get_active_session_for_user(user, session_id=session_id)
 
 
 @router.get("/history")
@@ -156,54 +187,44 @@ async def get_attendance_history(
     user=Depends(verify_firebase_token),
 ):
     """
-    Get attendance history records with optional filters.
-
-    Students can only see their own records.
-    Teachers can see all records.
+    Get attendance history records with filters.
+    Students are strictly restricted to viewing only their own records (IDOR prevention).
     """
-    try:
-        # Students can only view their own records
-        if user["role"] == "student":
-            # Look up student's registration number
-            from backend.firebase.firebase_init import get_firestore
-            db = get_firestore()
-            user_doc = db.collection("users").document(user["uid"]).get()
-            if user_doc.exists:
-                student_id = user_doc.to_dict().get("registrationNumber", "")
+    if date:
+        try:
+            parse_date(date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD.")
 
-        records = attendance_service.get_history(
-            subject_id=subject_id,
-            student_id=student_id,
-            date=date,
-            session_id=session_id,
-        )
+    if user["role"] == "student":
+        student_id = user.get("registrationNumber") or user["uid"].removeprefix("student_")
 
-        return {
-            "success": True,
-            "records": records,
-            "total": len(records),
-        }
-
-    except Exception as e:
-        logger.error(f"Error fetching history: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    records = attendance_service.get_history(
+        subject_id=subject_id,
+        student_id=student_id,
+        date=date,
+        session_id=session_id,
+    )
+    return {"success": True, "records": records, "total": len(records)}
 
 
 @router.get("/sessions")
 async def get_sessions(
     subject_id: Optional[str] = Query(None, alias="subjectId"),
+    teacher_id: Optional[str] = Query(None, alias="teacherId"),
     user=Depends(require_role("teacher")),
 ):
-    """Get attendance sessions for a teacher."""
-    try:
-        sessions = attendance_service.get_sessions(
-            teacher_id=user["uid"],
-            subject_id=subject_id,
-        )
-        return {"success": True, "sessions": sessions}
-    except Exception as e:
-        logger.error(f"Error fetching sessions: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    """Get attendance sessions (teachers see their own; admins can query any teacher)."""
+    effective_teacher_id = (
+        teacher_id
+        if user["role"] == "admin"
+        else (user.get("registrationNumber") or user["uid"])
+    )
+    sessions = attendance_service.get_sessions(
+        teacher_id=effective_teacher_id,
+        subject_id=subject_id,
+    )
+    return {"success": True, "sessions": sessions}
 
 
 @router.get("/stats/{student_id}")
@@ -211,13 +232,21 @@ async def get_student_stats(
     student_id: str,
     user=Depends(verify_firebase_token),
 ):
-    """Get attendance statistics for a student."""
-    try:
-        stats = attendance_service.get_student_attendance_stats(student_id)
-        return {"success": True, "stats": stats}
-    except Exception as e:
-        logger.error(f"Error fetching stats: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    """
+    Get attendance statistics for a student.
+    Students can only inspect their own statistics.
+    """
+    reg = validate_registration_number(student_id, role="student")
+    if user["role"] == "student":
+        own_reg = user.get("registrationNumber") or user["uid"].removeprefix("student_")
+        if reg != own_reg:
+            raise HTTPException(
+                status_code=403,
+                detail="Access denied. Students can only view their own attendance statistics.",
+            )
+
+    stats = attendance_service.get_student_attendance_stats(reg)
+    return {"success": True, "stats": stats}
 
 
 @router.get("/export")
@@ -227,128 +256,27 @@ async def export_attendance(
     session_id: Optional[str] = Query(None, alias="sessionId"),
     user=Depends(require_role("teacher")),
 ):
-    """
-    Export attendance records as a CSV file.
-
-    Returns a downloadable CSV file.
-    """
-    try:
-        records = attendance_service.get_history(
-            subject_id=subject_id,
-            date=date,
-            session_id=session_id,
-        )
-
-        csv_content = export_attendance_csv(records)
-        filename = f"attendance_{date or 'all'}.csv"
-
-        return StreamingResponse(
-            iter([csv_content]),
-            media_type="text/csv",
-            headers={"Content-Disposition": f"attachment; filename={filename}"},
-        )
-
-    except Exception as e:
-        logger.error(f"Export error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/session/submit")
-async def submit_attendance_session(
-    data: dict,
-    user=Depends(require_role("teacher")),
-):
-    """
-    Submit and finalize an attendance session:
-    - Commits recognized students and manual marks to Firestore / database.
-    - Increments professor's completedClasses counter.
-    - Saves session as completed.
-    """
-    try:
-        from backend.services.local_store import local_store
-        from datetime import datetime
-        import uuid
-
-        subject_id = data.get("subjectId", "IOT301")
-        teacher_id = user.get("uid") or user.get("registrationNumber") or "12345"
-        records = data.get("records", [])
-
-        # Stop session if still running
-        if attendance_service.session_manager.is_session_active():
-            attendance_service.stop_session()
-
-        session_id = data.get("sessionId") or f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-        date_str = datetime.now().strftime("%Y-%m-%d")
-        time_str = datetime.now().strftime("%H:%M:%S")
-
-        # Save session document
-        session_obj = {
-            "sessionId": session_id,
-            "subjectId": subject_id,
-            "teacherId": teacher_id,
-            "startTime": datetime.now().isoformat(),
-            "endTime": datetime.now().isoformat(),
-            "status": "completed",
-            "markedCount": len(records),
-        }
-        local_store.add_session(session_obj)
-
-        # Commit student records
-        saved_count = 0
-        for r in records:
-            reg = str(r.get("registrationNumber", "")).strip()
-            name = str(r.get("name", "")).strip() or f"Student {reg}"
-            rec_id = f"att_{reg}_{session_id}"
-            att_data = {
-                "id": rec_id,
-                "studentId": reg,
-                "studentName": name,
-                "subjectId": subject_id,
-                "sessionId": session_id,
-                "date": date_str,
-                "time": r.get("time", time_str),
-                "status": "present",
-                "confidence": r.get("confidence", 0.95),
-            }
-            local_store.add_attendance(att_data)
-            saved_count += 1
-
-        # Increment professor completedClasses count
-        completed = local_store.increment_completed_classes(teacher_id)
-
-        # Try to sync to Firestore if initialized
+    """Export attendance records as a formula-injection-safe CSV file."""
+    if date:
         try:
-            from backend.firebase.firebase_init import get_firestore
-            db = get_firestore()
-            db.collection("attendance_sessions").document(session_id).set(session_obj)
-            for r in records:
-                reg = str(r.get("registrationNumber", "")).strip()
-                db.collection("attendance_records").document(f"att_{reg}_{session_id}").set({
-                    "studentId": reg,
-                    "studentName": r.get("name", ""),
-                    "subjectId": subject_id,
-                    "sessionId": session_id,
-                    "date": date_str,
-                    "time": time_str,
-                    "status": "present",
-                })
-            db.collection("professors").document(teacher_id).set({
-                "completedClasses": completed
-            }, merge=True)
-            logger.info(f"Attendance session synced to Firestore for session {session_id}")
-        except Exception as fe:
-            logger.info(f"Firestore sync skipped or not connected ({fe}), stored locally.")
+            parse_date(date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD.")
 
-        return {
-            "success": True,
-            "message": f"Attendance successfully submitted! {saved_count} student(s) marked present. Lecture marked complete.",
-            "sessionId": session_id,
-            "markedCount": saved_count,
-            "completedClasses": completed,
-        }
-    except Exception as e:
-        logger.error(f"Failed to submit attendance session: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    records = attendance_service.get_history(
+        subject_id=subject_id,
+        date=date,
+        session_id=session_id,
+    )
+    csv_content = export_attendance_csv(records)
+    safe_date = sanitize_filename_part(date or "all")
+    filename = f"attendance_{safe_date}.csv"
+
+    return StreamingResponse(
+        iter([csv_content]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 
 @router.get("/professor-stats/{teacher_id}")
@@ -356,11 +284,13 @@ async def get_professor_stats(
     teacher_id: str,
     user=Depends(require_role("teacher")),
 ):
-    """Get assigned and completed classes for professor."""
-    try:
-        from backend.services.local_store import local_store
-        stats = local_store.get_professor_stats(teacher_id)
-        return {"success": True, "stats": stats}
-    except Exception as e:
-        logger.error(f"Error fetching professor stats: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    """Get assigned and completed classes for a professor (owner or admin only)."""
+    cleaned_tid = teacher_id.strip()
+    own_tid = user.get("registrationNumber") or user["uid"]
+    if user["role"] != "admin" and cleaned_tid not in {own_tid, user["uid"]}:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied. You can only view your own faculty statistics.",
+        )
+    stats = repo.get_professor_stats(cleaned_tid)
+    return {"success": True, "stats": stats}

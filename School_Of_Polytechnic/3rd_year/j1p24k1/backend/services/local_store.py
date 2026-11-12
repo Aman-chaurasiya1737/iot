@@ -1,31 +1,40 @@
 """
-Local In-Memory / JSON File Store
-=================================
-Provides persistent local storage for students, professors, subjects,
-attendance sessions, and attendance records when Firebase is not connected or configured.
-Also automatically synchronizes with external CSV rosters (students.csv, teacher.csv).
+Local Thread-Safe Atomic JSON Store
+===================================
+Provides persistent local storage for development, offline mode, and unit tests.
+Uses:
+- RLock for thread-safe in-memory mutations
+- Atomic temp-file + os.replace writes to prevent JSON corruption
+- bcrypt password hashing with automatic migration of legacy plaintext passwords
+- Deterministic attendance record keys (att_{sessionId}_{studentId}) to prevent duplicates
 """
 
-import csv
 import json
 import logging
-from datetime import datetime
+import os
+import tempfile
+import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from backend.config import settings
+from backend.utils.security import (
+    hash_password,
+    is_bcrypt_hash,
+    sanitize_user_dict,
+    verify_password,
+)
 
 logger = logging.getLogger(__name__)
 
-DB_FILE = Path(settings.LOG_DIR) / "attendance_db.json"
-EXTERNAL_CSV_DIR = Path("c:/Users/aman1/Desktop/IoT")
-
 
 class LocalStore:
-    """Manages local JSON data storage for offline/demo mode."""
+    """Thread-safe JSON store for local development and testing."""
 
-    def __init__(self):
-        self.db_path = DB_FILE
+    def __init__(self, db_path: Optional[Path] = None):
+        self.db_path = Path(db_path or settings.LOCAL_DB_PATH)
+        self._lock = threading.RLock()
         self.data: Dict = {
             "admins": {},
             "professors": {},
@@ -33,472 +42,484 @@ class LocalStore:
             "subjects": {},
             "sessions": [],
             "attendance": [],
+            "embeddings": {},
             "users": {},
         }
         self._load()
 
-    def _seed_default_data(self):
-        """Seed clean initial structure — real users from CSV will override via sync_from_csv."""
-        # Default Admin
-        self.data["admins"] = {
-            "admin": {
-                "uid": "admin",
-                "registrationNumber": "admin",
-                "name": "System Administrator",
-                "password": "admin",
-                "role": "admin",
+    def reset_path(self, db_path: Path, seed: bool = True) -> None:
+        """Rebind store to a new JSON path (useful for isolated tests)."""
+        with self._lock:
+            self.db_path = Path(db_path)
+            self.data = {
+                "admins": {},
+                "professors": {},
+                "students": {},
+                "subjects": {},
+                "sessions": [],
+                "attendance": [],
+                "embeddings": {},
+                "users": {},
             }
-        }
-
-        # Professor from teacher.csv
-        self.data["professors"] = {
-            "12345": {
-                "uid": "12345",
-                "registrationNumber": "12345",
-                "name": "Ritesh Pawar",
-                "department": "Engineering",
-                "password": "Ritesh@1234",
-                "role": "teacher",
-                "assignedClasses": 20,
-                "completedClasses": 0,
-            },
-        }
-
-        # Students from students.csv (trained in face recognition model)
-        self.data["students"] = {
-            "12407347": {
-                "uid": "student_12407347",
-                "registrationNumber": "12407347",
-                "name": "Aman Chaurasiya",
-                "email": "12407347@school.com",
-                "branch": "Engineering",
-                "semester": "5th",
-                "password": "Aman@1234",
-                "role": "student",
-                "hasEmbedding": True,
-            },
-            "12401883": {
-                "uid": "student_12401883",
-                "registrationNumber": "12401883",
-                "name": "Chandni Singh",
-                "email": "12401883@school.com",
-                "branch": "Engineering",
-                "semester": "5th",
-                "password": "Chandni@1234",
-                "role": "student",
-                "hasEmbedding": True,
-            },
-            "12406752": {
-                "uid": "student_12406752",
-                "registrationNumber": "12406752",
-                "name": "Suhaan Mittal",
-                "email": "12406752@school.com",
-                "branch": "Engineering",
-                "semester": "5th",
-                "password": "Suhaan@1234",
-                "role": "student",
-                "hasEmbedding": True,
-            },
-        }
-
-        # Default Subjects
-        self.data["subjects"] = {
-            "IOT301": {
-                "subjectId": "IOT301",
-                "subjectName": "Internet of Things & Embedded Systems",
-                "teacherId": "12345",
-                "code": "IOT301",
-            },
-        }
-
-        # Clean state: NO preloaded sessions or fake attendance history!
-        self.data["sessions"] = []
-        self.data["attendance"] = []
-
-        self.data["users"] = {
-            "admin": self.data["admins"]["admin"],
-            **self.data["professors"],
-            **self.data["students"],
-        }
-
-        self._save()
-        logger.info("LocalStore initialized with clean state (0 sessions, 0 attendance records).")
-
-    def sync_from_csv(self) -> Dict[str, int]:
-        """
-        Synchronize users from students.csv and teacher.csv.
-        CSV format for students: name,registration,passsword
-        CSV format for teachers: name,registration,passsword
-        """
-        students_csv = EXTERNAL_CSV_DIR / "students.csv"
-        teacher_csv = EXTERNAL_CSV_DIR / "teacher.csv"
-
-        synced_students = 0
-        synced_teachers = 0
-        csv_student_ids = set()
-        csv_teacher_ids = set()
-
-        # Sync Students
-        if students_csv.exists() and students_csv.stat().st_size > 0:
-            try:
-                with open(students_csv, "r", encoding="utf-8-sig") as f:
-                    reader = csv.DictReader(f)
-                    for row in reader:
-                        # Support both column name formats
-                        reg = str(
-                            row.get("registration", "")
-                            or row.get("registrationNumber", "")
-                        ).strip()
-                        name = str(row.get("name", "")).strip()
-                        # CSV has "passsword" (3 s's) — support both spellings
-                        pwd = str(
-                            row.get("passsword", "")
-                            or row.get("password", "")
-                            or "admin"
-                        ).strip() or "admin"
-
-                        if len(reg) >= 5 and name:
-                            csv_student_ids.add(reg)
-                            existing = self.data.get("students", {}).get(reg, {})
-                            emb_file = Path(settings.EMBEDDINGS_DIR) / f"{reg}.npy"
-                            has_emb = emb_file.exists() or existing.get("hasEmbedding", False)
-
-                            self.add_student({
-                                "uid": f"student_{reg}",
-                                "registrationNumber": reg,
-                                "name": name,
-                                "password": pwd,
-                                "branch": str(row.get("branch", "")).strip() or "Engineering",
-                                "semester": str(row.get("semester", "")).strip() or "5th",
-                                "email": f"{reg}@school.com",
-                                "role": "student",
-                                "hasEmbedding": has_emb,
-                            })
-                            synced_students += 1
-
-                # Prune any students not in CSV
-                if csv_student_ids:
-                    for old_reg in list(self.data.get("students", {}).keys()):
-                        if old_reg not in csv_student_ids:
-                            del self.data["students"][old_reg]
-                            if old_reg in self.data.get("users", {}):
-                                del self.data["users"][old_reg]
-                            if f"student_{old_reg}" in self.data.get("users", {}):
-                                del self.data["users"][f"student_{old_reg}"]
-
-                logger.info(f"Successfully synced {synced_students} students from {students_csv}")
-            except Exception as e:
-                logger.error(f"Error syncing students from CSV: {e}")
-
-        # Sync Teachers
-        if teacher_csv.exists() and teacher_csv.stat().st_size > 0:
-            try:
-                with open(teacher_csv, "r", encoding="utf-8-sig") as f:
-                    reader = csv.DictReader(f)
-                    for row in reader:
-                        reg = str(
-                            row.get("registration", "")
-                            or row.get("registrationNumber", "")
-                        ).strip()
-                        name = str(row.get("name", "")).strip()
-                        pwd = str(
-                            row.get("passsword", "")
-                            or row.get("password", "")
-                            or "admin"
-                        ).strip() or "admin"
-
-                        if len(reg) == 5 and name:
-                            csv_teacher_ids.add(reg)
-                            existing = self.data.get("professors", {}).get(reg, {})
-                            self.add_professor({
-                                "uid": reg,
-                                "registrationNumber": reg,
-                                "name": name,
-                                "password": pwd,
-                                "department": str(row.get("department", "")).strip() or "Engineering",
-                                "email": f"{reg}@faculty.school.com",
-                                "role": "teacher",
-                                "assignedClasses": existing.get("assignedClasses", 20),
-                                "completedClasses": existing.get("completedClasses", 0),
-                            })
-                            synced_teachers += 1
-
-                # Prune any professors not in CSV
-                if csv_teacher_ids:
-                    for old_reg in list(self.data.get("professors", {}).keys()):
-                        if old_reg not in csv_teacher_ids:
-                            del self.data["professors"][old_reg]
-                            if old_reg in self.data.get("users", {}):
-                                del self.data["users"][old_reg]
-
-                logger.info(f"Successfully synced {synced_teachers} teachers from {teacher_csv}")
-            except Exception as e:
-                logger.error(f"Error syncing teachers from CSV: {e}")
-
-        self._save()
-        return {"syncedStudents": synced_students, "syncedTeachers": synced_teachers}
-
-    def _load(self):
-        """Load data from JSON file or seed clean default if missing."""
-        if self.db_path.exists():
-            try:
-                with open(self.db_path, "r", encoding="utf-8") as f:
-                    self.data = json.load(f)
-                logger.info(f"Loaded local store from {self.db_path}")
-
-                for key in ["admins", "professors", "students", "subjects", "users"]:
-                    if key not in self.data:
-                        self.data[key] = {}
-                for key in ["sessions", "attendance"]:
-                    if key not in self.data:
-                        self.data[key] = []
-
-                if "admin" not in self.data["admins"]:
-                    self.data["admins"]["admin"] = {
-                        "uid": "admin",
-                        "registrationNumber": "admin",
-                        "name": "System Administrator",
-                        "password": "admin",
-                        "role": "admin",
-                    }
-                if "12345" not in self.data["professors"]:
-                    self.data["professors"]["12345"] = {
-                        "uid": "12345",
-                        "registrationNumber": "12345",
-                        "name": "Ritesh Pawar",
-                        "department": "Engineering",
-                        "password": "Ritesh@1234",
-                        "role": "teacher",
-                        "assignedClasses": 20,
-                        "completedClasses": 0,
-                    }
-                # Remove legacy mock student 1234567 if present
-                if "1234567" in self.data.get("students", {}):
-                    del self.data["students"]["1234567"]
-                if "1234567" in self.data.get("users", {}):
-                    del self.data["users"]["1234567"]
-                if "student_1234567" in self.data.get("users", {}):
-                    del self.data["users"]["student_1234567"]
-
-                if not self.data.get("subjects"):
-                    self._seed_default_data()
-
-                # Sync CSV records automatically
-                self.sync_from_csv()
-            except Exception as e:
-                logger.error(f"Error loading {self.db_path}: {e}. Reseeding clean default data.")
+            if self.db_path.exists():
+                self._load()
+            elif seed:
                 self._seed_default_data()
-                self.sync_from_csv()
-        else:
-            self._seed_default_data()
-            self.sync_from_csv()
 
-    def _save(self):
-        """Save data to JSON file."""
-        try:
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.db_path, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, indent=2, default=str)
-        except Exception as e:
-            logger.error(f"Failed to save local store: {e}")
+    def _hash_if_plain(self, record: Dict) -> bool:
+        """Migrate legacy plaintext 'password' to bcrypt 'passwordHash'. Returns True if changed."""
+        changed = False
+        pwd_hash = record.get("passwordHash")
+        plain = record.pop("password", None)
+        if plain is not None:
+            changed = True
+            if not pwd_hash:
+                record["passwordHash"] = plain if is_bcrypt_hash(plain) else hash_password(str(plain))
+        elif pwd_hash and not is_bcrypt_hash(pwd_hash):
+            record["passwordHash"] = hash_password(str(pwd_hash))
+            changed = True
+        return changed
 
-    # ── Authentication Helper ────────────────────────────────
-    def verify_credentials(self, user_id: str, password: str) -> Optional[Dict]:
-        """
-        Verify credentials across admin, professor, or student.
-        Returns user dictionary with 'role' key, or None.
-        """
-        uid = user_id.strip()
-        pwd = password.strip()
-
-        # 1. Admin
-        if uid.lower() == "admin":
-            admin = self.data.get("admins", {}).get("admin")
-            if admin and (admin.get("password") == pwd or pwd == "admin"):
-                return {
+    def _seed_default_data(self) -> None:
+        """Seed initial admin, faculty, student, and subject records with bcrypt-hashed passwords."""
+        with self._lock:
+            self.data["admins"] = {
+                "admin": {
                     "uid": "admin",
                     "registrationNumber": "admin",
-                    "name": admin.get("name", "System Administrator"),
-                    "role": "admin",
+                    "name": "System Administrator",
                     "email": "admin@school.com",
+                    "passwordHash": hash_password("admin"),
+                    "role": "admin",
+                    "isActive": True,
                 }
+            }
 
-        # 2. Professor (5-digit ID)
-        prof = self.data.get("professors", {}).get(uid)
-        if prof:
-            if prof.get("password") == pwd or pwd == "admin":
-                return {
-                    "uid": uid,
-                    "registrationNumber": uid,
-                    "name": prof.get("name", f"Prof. {uid}"),
+            self.data["professors"] = {
+                "12345": {
+                    "uid": "12345",
+                    "registrationNumber": "12345",
+                    "name": "Ritesh Pawar",
+                    "department": "Engineering",
+                    "email": "12345@faculty.school.com",
+                    "passwordHash": hash_password("Ritesh@1234"),
                     "role": "teacher",
-                    "department": prof.get("department", "Engineering"),
-                    "email": f"{uid}@faculty.school.com",
-                    "assignedClasses": prof.get("assignedClasses", 20),
-                    "completedClasses": prof.get("completedClasses", 0),
+                    "assignedClasses": 20,
+                    "completedClasses": 0,
+                    "isActive": True,
                 }
+            }
 
-        # 3. Student (7-digit ID)
-        student = self.data.get("students", {}).get(uid)
-        if student:
-            if student.get("password") == pwd or pwd == "admin":
-                return {
-                    "uid": f"student_{uid}",
-                    "registrationNumber": uid,
-                    "name": student.get("name", f"Student {uid}"),
+            self.data["students"] = {
+                "12407347": {
+                    "uid": "student_12407347",
+                    "registrationNumber": "12407347",
+                    "name": "Aman Chaurasiya",
+                    "email": "12407347@school.com",
+                    "branch": "Engineering",
+                    "semester": "5th",
+                    "passwordHash": hash_password("Aman@1234"),
                     "role": "student",
-                    "branch": student.get("branch", "Engineering"),
-                    "semester": student.get("semester", "Current"),
-                    "email": student.get("email", f"{uid}@school.com"),
+                    "hasEmbedding": True,
+                    "isActive": True,
+                },
+                "12401883": {
+                    "uid": "student_12401883",
+                    "registrationNumber": "12401883",
+                    "name": "Chandni Singh",
+                    "email": "12401883@school.com",
+                    "branch": "Engineering",
+                    "semester": "5th",
+                    "passwordHash": hash_password("Chandni@1234"),
+                    "role": "student",
+                    "hasEmbedding": True,
+                    "isActive": True,
+                },
+                "12406752": {
+                    "uid": "student_12406752",
+                    "registrationNumber": "12406752",
+                    "name": "Suhaan Mittal",
+                    "email": "12406752@school.com",
+                    "branch": "Engineering",
+                    "semester": "5th",
+                    "passwordHash": hash_password("Suhaan@1234"),
+                    "role": "student",
+                    "hasEmbedding": True,
+                    "isActive": True,
+                },
+            }
+
+            self.data["subjects"] = {
+                "IOT301": {
+                    "subjectId": "IOT301",
+                    "subjectName": "Internet of Things & Embedded Systems",
+                    "teacherId": "12345",
+                    "code": "IOT301",
                 }
-
-        # Fallback for dynamic ID detection if conforms to lengths
-        if len(uid) == 5 and pwd == "admin":
-            return {
-                "uid": uid,
-                "registrationNumber": uid,
-                "name": f"Prof. {uid}",
-                "role": "teacher",
-                "department": "Engineering",
-                "email": f"{uid}@faculty.school.com",
-                "assignedClasses": 20,
-                "completedClasses": 0,
-            }
-        elif len(uid) in [7, 8] and pwd == "admin":
-            return {
-                "uid": f"student_{uid}",
-                "registrationNumber": uid,
-                "name": f"Student {uid}",
-                "role": "student",
-                "branch": "Engineering",
-                "semester": "Current",
-                "email": f"{uid}@school.com",
             }
 
+            self.data["sessions"] = []
+            self.data["attendance"] = []
+            self.data["embeddings"] = {}
+            self._rebuild_users_index()
+            self._save()
+            logger.info("LocalStore seeded with bcrypt-hashed defaults.")
+
+    def _rebuild_users_index(self) -> None:
+        self.data["users"] = {
+            **self.data.get("admins", {}),
+            **self.data.get("professors", {}),
+            **self.data.get("students", {}),
+        }
+
+    def _load(self) -> None:
+        with self._lock:
+            if self.db_path.exists():
+                try:
+                    with open(self.db_path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        self.data = loaded
+
+                    for key in ["admins", "professors", "students", "subjects", "embeddings", "users"]:
+                        if not isinstance(self.data.get(key), dict):
+                            self.data[key] = {}
+                    for key in ["sessions", "attendance"]:
+                        if not isinstance(self.data.get(key), list):
+                            self.data[key] = []
+
+                    dirty = False
+                    if "admin" not in self.data["admins"] and settings.AUTO_SEED_DEFAULTS:
+                        self.data["admins"]["admin"] = {
+                            "uid": "admin",
+                            "registrationNumber": "admin",
+                            "name": "System Administrator",
+                            "email": "admin@school.com",
+                            "passwordHash": hash_password("admin"),
+                            "role": "admin",
+                            "isActive": True,
+                        }
+                        dirty = True
+
+                    for group in ("admins", "professors", "students"):
+                        for rec in self.data[group].values():
+                            if self._hash_if_plain(rec):
+                                dirty = True
+
+                    if not self.data["subjects"] and settings.AUTO_SEED_DEFAULTS:
+                        self.data["subjects"]["IOT301"] = {
+                            "subjectId": "IOT301",
+                            "subjectName": "Internet of Things & Embedded Systems",
+                            "teacherId": "12345",
+                            "code": "IOT301",
+                        }
+                        dirty = True
+
+                    if dirty:
+                        self._rebuild_users_index()
+                        self._save()
+                except Exception as exc:
+                    logger.error(f"Failed loading {self.db_path}: {exc}")
+                    if settings.AUTO_SEED_DEFAULTS:
+                        self._seed_default_data()
+            elif settings.AUTO_SEED_DEFAULTS:
+                self._seed_default_data()
+
+    def _save(self) -> None:
+        """Atomically persist data to disk."""
+        with self._lock:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(
+                dir=str(self.db_path.parent),
+                prefix=".tmp_db_",
+                suffix=".json",
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(self.data, f, indent=2, default=str)
+                os.replace(tmp_path, self.db_path)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+                raise
+
+    # ── Authentication ───────────────────────────────────────
+    def get_user_for_auth(self, user_id: str) -> Optional[Dict]:
+        uid = user_id.strip()
+        with self._lock:
+            if uid.lower() == "admin":
+                rec = self.data.get("admins", {}).get("admin")
+                return dict(rec) if rec else None
+            if uid in self.data.get("professors", {}):
+                return dict(self.data["professors"][uid])
+            if uid in self.data.get("students", {}):
+                return dict(self.data["students"][uid])
+            # Also allow lookup by uid (e.g. student_12401883)
+            for group in ("admins", "professors", "students"):
+                for rec in self.data.get(group, {}).values():
+                    if rec.get("uid") == uid:
+                        return dict(rec)
         return None
+
+    def verify_credentials(self, user_id: str, password: str) -> Optional[Dict]:
+        """Verify credentials strictly using bcrypt password hashes."""
+        record = self.get_user_for_auth(user_id)
+        if not record or record.get("isActive", True) is False:
+            return None
+        pwd_hash = record.get("passwordHash", "")
+        if not verify_password(password.strip(), pwd_hash):
+            return None
+        return sanitize_user_dict(record)
+
+    def update_user_password(self, uid: str, new_password_hash: str) -> bool:
+        with self._lock:
+            for group in ("admins", "professors", "students"):
+                for key, rec in self.data.get(group, {}).items():
+                    if rec.get("uid") == uid or key == uid:
+                        rec["passwordHash"] = new_password_hash
+                        rec.pop("password", None)
+                        self._rebuild_users_index()
+                        self._save()
+                        return True
+        return False
 
     # ── Students ─────────────────────────────────────────────
     def get_all_students(self) -> List[Dict]:
-        return list(self.data.get("students", {}).values())
+        with self._lock:
+            return [sanitize_user_dict(s) for s in self.data.get("students", {}).values()]
 
     def get_student(self, reg_no: str) -> Optional[Dict]:
-        return self.data.get("students", {}).get(reg_no)
+        with self._lock:
+            s = self.data.get("students", {}).get(reg_no.strip())
+            return sanitize_user_dict(s)
 
-    def add_student(self, student: Dict) -> Dict:
-        reg = str(student.get("registrationNumber")).strip()
-        student["registrationNumber"] = reg
-        student["role"] = "student"
-        student["uid"] = f"student_{reg}"
-        self.data.setdefault("students", {})[reg] = student
-        self.data.setdefault("users", {})[reg] = student
-        self._save()
-        return student
+    def upsert_student(self, student: Dict) -> Dict:
+        with self._lock:
+            reg = str(student["registrationNumber"]).strip()
+            record = dict(student)
+            record["registrationNumber"] = reg
+            record["role"] = "student"
+            record["uid"] = record.get("uid") or f"student_{reg}"
+            record.setdefault("isActive", True)
+            self._hash_if_plain(record)
+            self.data.setdefault("students", {})[reg] = record
+            self._rebuild_users_index()
+            self._save()
+            return sanitize_user_dict(record)
 
     def delete_student(self, reg_no: str) -> bool:
-        reg = str(reg_no).strip()
-        if reg in self.data.get("students", {}):
-            del self.data["students"][reg]
-            if reg in self.data.get("users", {}):
-                del self.data["users"][reg]
-            self._save()
-            return True
+        reg = reg_no.strip()
+        with self._lock:
+            if reg in self.data.get("students", {}):
+                del self.data["students"][reg]
+                self.data.get("embeddings", {}).pop(reg, None)
+                self._rebuild_users_index()
+                self._save()
+                return True
         return False
 
     # ── Professors ───────────────────────────────────────────
     def get_all_professors(self) -> List[Dict]:
-        return list(self.data.get("professors", {}).values())
+        with self._lock:
+            return [sanitize_user_dict(p) for p in self.data.get("professors", {}).values()]
 
     def get_professor(self, reg_no: str) -> Optional[Dict]:
-        return self.data.get("professors", {}).get(reg_no)
+        with self._lock:
+            p = self.data.get("professors", {}).get(reg_no.strip())
+            return sanitize_user_dict(p)
 
-    def add_professor(self, prof: Dict) -> Dict:
-        reg = str(prof.get("registrationNumber")).strip()
-        prof["registrationNumber"] = reg
-        prof["role"] = "teacher"
-        prof["uid"] = reg
-        prof["assignedClasses"] = int(prof.get("assignedClasses", 20))
-        prof["completedClasses"] = int(prof.get("completedClasses", 0))
-        self.data.setdefault("professors", {})[reg] = prof
-        self.data.setdefault("users", {})[reg] = prof
-        self._save()
-        return prof
+    def upsert_professor(self, prof: Dict) -> Dict:
+        with self._lock:
+            reg = str(prof["registrationNumber"]).strip()
+            record = dict(prof)
+            record["registrationNumber"] = reg
+            record["role"] = "teacher"
+            record["uid"] = reg
+            record["assignedClasses"] = int(record.get("assignedClasses", 20))
+            record["completedClasses"] = int(record.get("completedClasses", 0))
+            record.setdefault("isActive", True)
+            self._hash_if_plain(record)
+            self.data.setdefault("professors", {})[reg] = record
+            self._rebuild_users_index()
+            self._save()
+            return sanitize_user_dict(record)
 
     def delete_professor(self, reg_no: str) -> bool:
-        reg = str(reg_no).strip()
-        if reg in self.data.get("professors", {}):
-            del self.data["professors"][reg]
-            if reg in self.data.get("users", {}):
-                del self.data["users"][reg]
-            self._save()
-            return True
+        reg = reg_no.strip()
+        with self._lock:
+            if reg in self.data.get("professors", {}):
+                del self.data["professors"][reg]
+                self._rebuild_users_index()
+                self._save()
+                return True
         return False
 
     def increment_completed_classes(self, teacher_id: str) -> int:
-        reg = str(teacher_id).strip()
-        prof = self.data.get("professors", {}).get(reg)
-        if prof:
-            prof["completedClasses"] = int(prof.get("completedClasses", 0)) + 1
-            self._save()
-            return prof["completedClasses"]
+        reg = teacher_id.strip()
+        with self._lock:
+            prof = self.data.get("professors", {}).get(reg)
+            if prof:
+                prof["completedClasses"] = int(prof.get("completedClasses", 0)) + 1
+                self._rebuild_users_index()
+                self._save()
+                return prof["completedClasses"]
         return 0
 
     def get_professor_stats(self, teacher_id: str) -> Dict:
-        reg = str(teacher_id).strip()
-        prof = self.data.get("professors", {}).get(reg)
-        completed_sessions = len(self.get_sessions(teacher_id=reg))
-        if not prof:
+        reg = teacher_id.strip()
+        with self._lock:
+            prof = self.data.get("professors", {}).get(reg)
+            finalized = [
+                s for s in self.get_sessions(teacher_id=reg)
+                if s.get("status") in {"completed", "stopped", "expired"}
+            ]
+            if not prof:
+                return {
+                    "assignedClasses": 20,
+                    "completedClasses": len(finalized),
+                    "remainingClasses": max(0, 20 - len(finalized)),
+                    "name": f"Prof. {reg}",
+                }
+            assigned = int(prof.get("assignedClasses", 20))
+            completed = max(int(prof.get("completedClasses", 0)), len(finalized))
             return {
-                "assignedClasses": 20,
-                "completedClasses": completed_sessions,
-                "remainingClasses": max(0, 20 - completed_sessions),
-                "name": f"Prof. {reg}",
+                "assignedClasses": assigned,
+                "completedClasses": completed,
+                "remainingClasses": max(0, assigned - completed),
+                "department": prof.get("department", "Engineering"),
+                "name": prof.get("name", f"Prof. {reg}"),
             }
-        assigned = int(prof.get("assignedClasses", 20))
-        completed = max(int(prof.get("completedClasses", 0)), completed_sessions)
-        return {
-            "assignedClasses": assigned,
-            "completedClasses": completed,
-            "remainingClasses": max(0, assigned - completed),
-            "department": prof.get("department", "Engineering"),
-            "name": prof.get("name", f"Prof. {reg}"),
-        }
 
     # ── Subjects ─────────────────────────────────────────────
     def get_all_subjects(self, teacher_id: Optional[str] = None) -> List[Dict]:
-        subjects = list(self.data.get("subjects", {}).values())
-        if teacher_id:
-            subjects = [s for s in subjects if s.get("teacherId") == teacher_id]
-        return subjects
+        with self._lock:
+            subjects = [dict(s) for s in self.data.get("subjects", {}).values()]
+            if teacher_id:
+                subjects = [s for s in subjects if s.get("teacherId") == teacher_id]
+            return subjects
 
     def get_subject(self, subject_id: str) -> Optional[Dict]:
-        return self.data.get("subjects", {}).get(subject_id)
+        with self._lock:
+            s = self.data.get("subjects", {}).get(subject_id.strip())
+            return dict(s) if s else None
+
+    def upsert_subject(self, subject: Dict) -> Dict:
+        with self._lock:
+            sid = str(subject["subjectId"]).strip()
+            record = {
+                "subjectId": sid,
+                "subjectName": str(subject.get("subjectName", "")).strip(),
+                "teacherId": str(subject.get("teacherId", "")).strip(),
+                "code": str(subject.get("code") or sid).strip(),
+            }
+            self.data.setdefault("subjects", {})[sid] = record
+            self._save()
+            return dict(record)
+
+    def delete_subject(self, subject_id: str) -> bool:
+        sid = subject_id.strip()
+        with self._lock:
+            if sid in self.data.get("subjects", {}):
+                del self.data["subjects"][sid]
+                self._save()
+                return True
+        return False
 
     # ── Sessions ─────────────────────────────────────────────
-    def add_session(self, session: Dict) -> None:
-        self.data.setdefault("sessions", []).insert(0, session)
-        self._save()
+    def expire_stale_sessions(self) -> int:
+        now = datetime.now(timezone.utc)
+        expired_count = 0
+        with self._lock:
+            for s in self.data.get("sessions", []):
+                if s.get("status") == "active":
+                    exp_raw = s.get("expiresAt") or s.get("endTime")
+                    if exp_raw:
+                        try:
+                            exp_dt = datetime.fromisoformat(exp_raw)
+                            if exp_dt.tzinfo is None:
+                                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                            if now >= exp_dt:
+                                s["status"] = "expired"
+                                s["endTime"] = exp_dt.isoformat()
+                                expired_count += 1
+                        except ValueError:
+                            pass
+            if expired_count:
+                self._save()
+        return expired_count
 
-    def update_session(self, session_id: str, updates: Dict) -> None:
-        for s in self.data.get("sessions", []):
-            if s.get("sessionId") == session_id:
-                s.update(updates)
-                break
-        self._save()
+    def add_session(self, session: Dict) -> Dict:
+        with self._lock:
+            record = dict(session)
+            self.data.setdefault("sessions", []).insert(0, record)
+            self._save()
+            return dict(record)
 
-    def get_sessions(self, teacher_id: Optional[str] = None, subject_id: Optional[str] = None) -> List[Dict]:
-        sessions = self.data.get("sessions", [])
-        if teacher_id:
-            sessions = [s for s in sessions if s.get("teacherId") == teacher_id]
-        if subject_id:
-            sessions = [s for s in sessions if s.get("subjectId") == subject_id]
-        return sessions
+    def get_session(self, session_id: str) -> Optional[Dict]:
+        self.expire_stale_sessions()
+        with self._lock:
+            for s in self.data.get("sessions", []):
+                if s.get("sessionId") == session_id:
+                    return dict(s)
+        return None
 
-    # ── Attendance ───────────────────────────────────────────
-    def add_attendance(self, record: Dict) -> None:
-        if "id" not in record:
-            record["id"] = f"att_{record.get('studentId')}_{int(datetime.now().timestamp())}"
-        self.data.setdefault("attendance", []).insert(0, record)
-        self._save()
+    def update_session(self, session_id: str, updates: Dict) -> Optional[Dict]:
+        with self._lock:
+            for s in self.data.get("sessions", []):
+                if s.get("sessionId") == session_id:
+                    s.update(updates)
+                    self._save()
+                    return dict(s)
+        return None
+
+    def get_sessions(
+        self,
+        teacher_id: Optional[str] = None,
+        subject_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[Dict]:
+        self.expire_stale_sessions()
+        with self._lock:
+            sessions = [dict(s) for s in self.data.get("sessions", [])]
+            if teacher_id:
+                sessions = [s for s in sessions if s.get("teacherId") == teacher_id]
+            if subject_id:
+                sessions = [s for s in sessions if s.get("subjectId") == subject_id]
+            if status:
+                sessions = [s for s in sessions if s.get("status") == status]
+            sessions.sort(key=lambda s: s.get("startTime", ""), reverse=True)
+            return sessions
+
+    # ── Attendance Records (Idempotent) ──────────────────────
+    def upsert_attendance_record(self, record: Dict) -> Tuple[Dict, bool]:
+        """
+        Idempotently insert or update an attendance record by deterministic ID att_{sessionId}_{studentId}.
+        Returns (saved_record, is_new).
+        """
+        with self._lock:
+            session_id = str(record.get("sessionId", "")).strip()
+            student_id = str(record.get("studentId", "")).strip()
+            rec_id = f"att_{session_id}_{student_id}" if session_id else record.get("id") or f"att_{student_id}_{int(datetime.now(timezone.utc).timestamp())}"
+
+            records = self.data.setdefault("attendance", [])
+            for idx, existing in enumerate(records):
+                if (
+                    existing.get("id") == rec_id
+                    or (
+                        session_id
+                        and existing.get("sessionId") == session_id
+                        and existing.get("studentId") == student_id
+                    )
+                ):
+                    updated = {**existing, **record, "id": rec_id}
+                    records[idx] = updated
+                    self._save()
+                    return dict(updated), False
+
+            new_rec = {**record, "id": rec_id}
+            records.insert(0, new_rec)
+            self._save()
+            return dict(new_rec), True
 
     def get_attendance(
         self,
@@ -507,70 +528,45 @@ class LocalStore:
         date: Optional[str] = None,
         session_id: Optional[str] = None,
     ) -> List[Dict]:
-        records = self.data.get("attendance", [])
-        if subject_id:
-            records = [r for r in records if r.get("subjectId") == subject_id]
-        if student_id:
-            records = [r for r in records if r.get("studentId") == student_id]
-        if date:
-            records = [r for r in records if r.get("date") == date]
-        if session_id:
-            records = [r for r in records if r.get("sessionId") == session_id]
-        return records
+        with self._lock:
+            records = [dict(r) for r in self.data.get("attendance", [])]
+            if subject_id:
+                records = [r for r in records if r.get("subjectId") == subject_id]
+            if student_id:
+                records = [r for r in records if r.get("studentId") == student_id]
+            if date:
+                records = [r for r in records if r.get("date") == date]
+            if session_id:
+                records = [r for r in records if r.get("sessionId") == session_id]
+            records.sort(key=lambda r: f"{r.get('date', '')} {r.get('time', '')}", reverse=True)
+            return records
 
-    def get_student_stats(self, student_id: str) -> Dict:
-        """
-        Compute real aggregate and per-subject statistics for a student.
-        Returns 0% and empty stats when no sessions have been conducted yet.
-        """
-        records = self.get_attendance(student_id=student_id)
-        subjects = self.get_all_subjects()
-
-        # Count attendance per subject
-        subject_present: Dict[str, int] = {}
-        for r in records:
-            sid = r.get("subjectId", "unknown")
-            subject_present[sid] = subject_present.get(sid, 0) + 1
-
-        # Count total actual sessions conducted per subject
-        all_sessions = self.get_sessions()
-        subject_total: Dict[str, int] = {}
-        for s in all_sessions:
-            sid = s.get("subjectId", "unknown")
-            subject_total[sid] = subject_total.get(sid, 0) + 1
-
-        # Construct per-subject stats
-        subject_stats = {}
-        total_present = 0
-        total_sessions = 0
-
-        for subj in subjects:
-            sid = subj.get("subjectId")
-            s_name = subj.get("subjectName", sid)
-            total_s = subject_total.get(sid, 0)
-            present_s = subject_present.get(sid, 0)
-
-            pct = round((present_s / total_s * 100), 1) if total_s > 0 else 0
-            subject_stats[s_name] = {
-                "subjectId": sid,
-                "subjectName": s_name,
-                "present": present_s,
-                "total": total_s,
-                "percentage": pct,
+    # ── Embeddings ───────────────────────────────────────────
+    def save_embedding(self, reg_no: str, vector: List[float]) -> None:
+        with self._lock:
+            self.data.setdefault("embeddings", {})[reg_no.strip()] = {
+                "registrationNumber": reg_no.strip(),
+                "vector": vector,
+                "updatedAt": datetime.now(timezone.utc).isoformat(),
             }
-            total_present += present_s
-            total_sessions += total_s
+            if reg_no.strip() in self.data.get("students", {}):
+                self.data["students"][reg_no.strip()]["hasEmbedding"] = True
+            self._save()
 
-        overall = round((total_present / total_sessions * 100), 1) if total_sessions > 0 else 0
+    def get_all_embeddings(self) -> Dict[str, List[float]]:
+        with self._lock:
+            return {
+                k: v["vector"]
+                for k, v in self.data.get("embeddings", {}).items()
+                if isinstance(v, dict) and isinstance(v.get("vector"), list)
+            }
 
-        return {
-            "overall": overall,
-            "totalPresent": total_present,
-            "totalSessions": total_sessions,
-            "subjects": subject_stats,
-            "recentRecords": records[:25],
-        }
+    def delete_embedding(self, reg_no: str) -> None:
+        with self._lock:
+            self.data.get("embeddings", {}).pop(reg_no.strip(), None)
+            if reg_no.strip() in self.data.get("students", {}):
+                self.data["students"][reg_no.strip()]["hasEmbedding"] = False
+            self._save()
 
 
-# Global singleton instance
 local_store = LocalStore()

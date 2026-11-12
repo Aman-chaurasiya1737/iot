@@ -17,30 +17,6 @@ export const getStudent = async (registrationNumber) => {
 };
 
 /**
- * Create a new student.
- */
-export const createStudent = async (studentData) => {
-  const response = await api.post('/students/', studentData);
-  return response.data;
-};
-
-/**
- * Update a student.
- */
-export const updateStudent = async (registrationNumber, studentData) => {
-  const response = await api.put(`/students/${registrationNumber}`, studentData);
-  return response.data;
-};
-
-/**
- * Delete a student.
- */
-export const deleteStudent = async (registrationNumber) => {
-  const response = await api.delete(`/students/${registrationNumber}`);
-  return response.data;
-};
-
-/**
  * Get all subjects.
  */
 export const getSubjects = async (teacherId) => {

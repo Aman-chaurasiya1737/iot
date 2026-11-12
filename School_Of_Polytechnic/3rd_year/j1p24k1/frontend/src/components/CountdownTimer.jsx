@@ -1,47 +1,56 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Box, Typography, CircularProgress } from '@mui/material';
 
 /**
  * CountdownTimer — circular countdown display for attendance sessions.
- * Shows remaining time with an animated circular progress indicator.
  */
-export default function CountdownTimer({ endTime, isActive, onTimeUp }) {
+export default function CountdownTimer({ endTime, durationMinutes = 5, isActive, onTimeUp }) {
   const [timeRemaining, setTimeRemaining] = useState(0);
-  const [totalDuration, setTotalDuration] = useState(300); // 5 minutes default
+  const [totalDuration, setTotalDuration] = useState(durationMinutes * 60);
+  const firedRef = useRef(false);
 
   useEffect(() => {
+    firedRef.current = false;
     if (!endTime || !isActive) {
       setTimeRemaining(0);
       return;
     }
 
-    const end = new Date(endTime).getTime();
-    const now = Date.now();
-    const total = Math.max(0, Math.floor((end - now) / 1000));
-    setTotalDuration(300); // 5 minutes
+    const endMs = new Date(endTime).getTime();
+    if (Number.isNaN(endMs)) {
+      setTimeRemaining(0);
+      return;
+    }
+
+    const initialRemaining = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+    setTotalDuration(Math.max(initialRemaining, durationMinutes * 60));
+    setTimeRemaining(initialRemaining);
 
     const interval = setInterval(() => {
-      const remaining = Math.max(0, Math.floor((end - Date.now()) / 1000));
+      const remaining = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
       setTimeRemaining(remaining);
 
       if (remaining <= 0) {
         clearInterval(interval);
-        if (onTimeUp) onTimeUp();
+        if (!firedRef.current && onTimeUp) {
+          firedRef.current = true;
+          onTimeUp();
+        }
       }
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [endTime, isActive, onTimeUp]);
+  }, [endTime, durationMinutes, isActive, onTimeUp]);
 
   const minutes = Math.floor(timeRemaining / 60);
   const seconds = timeRemaining % 60;
-  const progress = totalDuration > 0 ? (timeRemaining / totalDuration) * 100 : 0;
+  const progress = totalDuration > 0 ? Math.min(100, (timeRemaining / totalDuration) * 100) : 0;
 
-  // Color changes based on remaining time
   const getColor = () => {
-    if (timeRemaining <= 30) return '#FF5252';
-    if (timeRemaining <= 60) return '#FFD740';
-    return '#6C63FF';
+    if (!isActive) return '#94a3b8';
+    if (timeRemaining <= 30) return '#ef4444';
+    if (timeRemaining <= 60) return '#f59e0b';
+    return '#0284c7';
   };
 
   return (
@@ -54,15 +63,13 @@ export default function CountdownTimer({ endTime, isActive, onTimeUp }) {
       }}
     >
       <Box sx={{ position: 'relative', display: 'inline-flex' }}>
-        {/* Background circle */}
         <CircularProgress
           variant="determinate"
           value={100}
           size={140}
           thickness={4}
-          sx={{ color: 'rgba(148, 163, 184, 0.1)' }}
+          sx={{ color: '#e2e8f0' }}
         />
-        {/* Progress circle */}
         <CircularProgress
           variant="determinate"
           value={progress}
@@ -79,7 +86,6 @@ export default function CountdownTimer({ endTime, isActive, onTimeUp }) {
             },
           }}
         />
-        {/* Time display */}
         <Box
           sx={{
             top: 0,
@@ -107,7 +113,7 @@ export default function CountdownTimer({ endTime, isActive, onTimeUp }) {
           </Typography>
           <Typography
             variant="caption"
-            sx={{ color: '#64748B', fontWeight: 600, mt: 0.5 }}
+            sx={{ color: '#64748b', fontWeight: 600, mt: 0.5 }}
           >
             {isActive ? 'REMAINING' : 'ENDED'}
           </Typography>

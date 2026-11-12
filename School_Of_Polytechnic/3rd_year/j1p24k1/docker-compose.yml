@@ -15,13 +15,9 @@ services:
       - HOST=0.0.0.0
       - PORT=8000
     volumes:
-      # Persist dataset, embeddings, and logs across container restarts
       - ./dataset:/app/dataset
       - ./embeddings:/app/embeddings
       - ./logs:/app/logs
-      - ./uploads:/app/uploads
-      # Mount Firebase credentials (create serviceAccountKey.json first)
-      - ./serviceAccountKey.json:/app/serviceAccountKey.json:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]

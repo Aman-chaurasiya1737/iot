@@ -14,7 +14,6 @@ import {
 } from '@mui/material';
 import {
   PlayArrow as PlayIcon,
-  People as PeopleIcon,
   Today as TodayIcon,
   AssignmentTurnedIn as CompletedIcon,
   MenuBook as BookIcon,
@@ -23,11 +22,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { getSubjects } from '../services/studentService';
-import {
-  getAttendanceHistory,
-  getAttendanceSessions,
-  getProfessorStats,
-} from '../services/attendanceService';
+import { getAttendanceHistory, getProfessorStats } from '../services/attendanceService';
 
 function StatCard({ title, value, icon, color = '#0284c7', bgColor = '#f0f9ff' }) {
   return (
@@ -54,7 +49,7 @@ function StatCard({ title, value, icon, color = '#0284c7', bgColor = '#f0f9ff' }
               p: 1.5,
               borderRadius: 2,
               bgcolor: bgColor,
-              color: color,
+              color,
               display: 'flex',
               alignItems: 'center',
             }}
@@ -74,45 +69,44 @@ export default function TeacherDashboard() {
   const [selectedSubject, setSelectedSubject] = useState('');
   const [todayCount, setTodayCount] = useState(0);
   const [profStats, setProfStats] = useState({
-    assignedClasses: 24,
+    assignedClasses: 20,
     completedClasses: 0,
-    remainingClasses: 24,
+    remainingClasses: 20,
   });
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (!user) return;
+    const teacherId = user.registrationNumber || user.uid;
+
+    async function loadData() {
+      try {
+        const subjectRes = await getSubjects(teacherId);
+        const loadedSubjects = subjectRes.subjects || [];
+        setSubjects(loadedSubjects);
+        if (loadedSubjects.length > 0) {
+          setSelectedSubject((prev) => prev || loadedSubjects[0].subjectId);
+        }
+
+        const today = new Date().toISOString().split('T')[0];
+        const historyRes = await getAttendanceHistory({ date: today });
+        setTodayCount(historyRes.total || 0);
+
+        const statsRes = await getProfessorStats(teacherId);
+        if (statsRes?.stats) {
+          setProfStats(statsRes.stats);
+        }
+      } catch (err) {
+        setError(err.response?.data?.detail || 'Failed to load dashboard data.');
+      }
+    }
+
     loadData();
   }, [user]);
 
-  const loadData = async () => {
-    try {
-      // Load all available subjects
-      const subjectRes = await getSubjects();
-      const loadedSubjects = subjectRes.subjects || [];
-      setSubjects(loadedSubjects);
-      if (loadedSubjects.length > 0 && !selectedSubject) {
-        setSelectedSubject(loadedSubjects[0].subjectId);
-      }
-
-      // Load today's attendance
-      const today = new Date().toISOString().split('T')[0];
-      const historyRes = await getAttendanceHistory({ date: today });
-      setTodayCount(historyRes.total || 0);
-
-      // Load professor assigned vs completed classes
-      const teacherId = user?.registrationNumber || user?.uid || '12345';
-      const statsRes = await getProfessorStats(teacherId);
-      if (statsRes.stats) {
-        setProfStats(statsRes.stats);
-      }
-    } catch (err) {
-      console.error('Error loading dashboard data:', err);
-    }
-  };
-
   const handleStartAttendance = () => {
     if (!selectedSubject) {
-      setError('Please select a subject first');
+      setError('Please select a subject first.');
       return;
     }
     navigate('/teacher/attendance', { state: { subjectId: selectedSubject } });
@@ -120,13 +114,12 @@ export default function TeacherDashboard() {
 
   return (
     <Box>
-      {/* Header */}
       <Box sx={{ mb: 4, pb: 2, borderBottom: '1px solid #e2e8f0' }}>
         <Typography variant="h5" sx={{ fontWeight: 800, color: '#0f172a', mb: 0.5 }}>
           Faculty Dashboard
         </Typography>
         <Typography variant="body2" sx={{ color: '#64748b' }}>
-          Welcome back, <strong>{user?.name || 'Prof. Sharma'}</strong> (ID: {user?.registrationNumber || '12345'})! Manage your assigned lectures and attendance.
+          Welcome back, <strong>{user?.name || 'Professor'}</strong> (ID: {user?.registrationNumber || user?.uid})!
         </Typography>
       </Box>
 
@@ -136,7 +129,6 @@ export default function TeacherDashboard() {
         </Alert>
       )}
 
-      {/* Professor Lecture Tracking Stats */}
       <Grid container spacing={3} sx={{ mb: 4 }}>
         <Grid item xs={12} sm={6} md={3}>
           <StatCard
@@ -176,14 +168,13 @@ export default function TeacherDashboard() {
         </Grid>
       </Grid>
 
-      {/* Quick Start Attendance Card */}
       <Card sx={{ border: '1px solid #e0f2fe', bgcolor: '#ffffff' }}>
         <CardContent sx={{ p: 4 }}>
           <Typography variant="h6" sx={{ fontWeight: 700, mb: 1, color: '#0f172a' }}>
             Start Live Attendance Session
           </Typography>
           <Typography variant="body2" sx={{ color: '#64748b', mb: 3 }}>
-            Select your course lecture to start the AI camera feed. When you stop the session, you will be able to review and submit the attendance to the database.
+            Select your assigned course to launch the AI camera stream, review recognized students, and finalize attendance.
           </Typography>
 
           <Grid container spacing={3} alignItems="center">
@@ -207,7 +198,7 @@ export default function TeacherDashboard() {
                     </MenuItem>
                   ))}
                   {subjects.length === 0 && (
-                    <MenuItem disabled>No subjects assigned.</MenuItem>
+                    <MenuItem disabled>No subjects assigned yet.</MenuItem>
                   )}
                 </Select>
               </FormControl>
@@ -218,6 +209,7 @@ export default function TeacherDashboard() {
                 variant="contained"
                 size="large"
                 fullWidth
+                disabled={!selectedSubject}
                 startIcon={<PlayIcon />}
                 onClick={handleStartAttendance}
                 sx={{

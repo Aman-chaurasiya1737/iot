@@ -8,93 +8,72 @@ import {
   CircularProgress,
   LinearProgress,
   Chip,
-  Select,
-  MenuItem,
-  FormControl,
-  InputLabel,
   Divider,
+  Alert,
 } from '@mui/material';
 import {
   VerifiedUser as SafeIcon,
   Warning as WarningIcon,
-  School as SchoolIcon,
   Class as ClassIcon,
-  CheckCircle as PresentIcon,
-  Cancel as AbsentIcon,
 } from '@mui/icons-material';
 import { useAuth } from '../hooks/useAuth';
 import { getStudentStats } from '../services/attendanceService';
-import { getAdminUsers } from '../services/adminService';
 import AttendanceChart from '../components/AttendanceChart';
+import AttendanceCalendar from '../components/AttendanceCalendar';
 import AttendanceTable from '../components/AttendanceTable';
 
 export default function StudentDashboard() {
   const { user } = useAuth();
-  const [selectedReg, setSelectedReg] = useState(
-    user?.registrationNumber || '12401883'
-  );
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [studentOptions, setStudentOptions] = useState([]);
+  const [error, setError] = useState('');
+
+  const studentReg = user?.registrationNumber || user?.uid?.replace(/^student_/, '') || '';
 
   useEffect(() => {
-    if (user?.registrationNumber) {
-      setSelectedReg(user.registrationNumber);
-    }
-    // Load active registered students for dropdown
-    loadStudentOptions();
-  }, [user]);
-
-  const loadStudentOptions = async () => {
-    try {
-      const res = await getAdminUsers();
-      if (res.students && res.students.length > 0) {
-        setStudentOptions(res.students);
-      }
-    } catch (err) {
-      // fallback
-      setStudentOptions([
-        { registrationNumber: '12407347', name: 'Aman Chaurasiya', branch: 'Engineering', semester: '5th' },
-        { registrationNumber: '12401883', name: 'Chandni Singh', branch: 'Engineering', semester: '5th' },
-        { registrationNumber: '12406752', name: 'Suhaan Mittal', branch: 'Engineering', semester: '5th' },
-      ]);
-    }
-  };
-
-  useEffect(() => {
-    loadStats(selectedReg);
-  }, [selectedReg]);
-
-  const loadStats = async (regNo) => {
-    setLoading(true);
-    try {
-      const res = await getStudentStats(regNo);
-      if (res && res.stats) {
-        setStats(res.stats);
-      } else {
-        // Clean empty state (NO FAKE PRELOADED SESSIONS!)
-        setStats({
-          overall: 0,
-          totalPresent: 0,
-          totalSessions: 0,
-          subjects: {},
-          recentRecords: [],
-        });
-      }
-    } catch (err) {
-      console.warn('API error fetching stats, using clean empty state:', err);
-      // Clean empty state when no records exist
-      setStats({
-        overall: 0,
-        totalPresent: 0,
-        totalSessions: 0,
-        subjects: {},
-        recentRecords: [],
-      });
-    } finally {
+    if (!studentReg) {
       setLoading(false);
+      return;
     }
-  };
+
+    let cancelled = false;
+    async function loadStats() {
+      setLoading(true);
+      setError('');
+      try {
+        const res = await getStudentStats(studentReg);
+        if (!cancelled) {
+          setStats(
+            res?.stats || {
+              overall: 0,
+              totalPresent: 0,
+              totalSessions: 0,
+              subjects: {},
+              recentRecords: [],
+            }
+          );
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err.response?.data?.detail || 'Unable to load attendance statistics.');
+          setStats({
+            overall: 0,
+            totalPresent: 0,
+            totalSessions: 0,
+            subjects: {},
+            recentRecords: [],
+          });
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    loadStats();
+    return () => {
+      cancelled = true;
+    };
+  }, [studentReg]);
 
   const overall = stats?.overall || 0;
   const totalPresent = stats?.totalPresent || 0;
@@ -102,57 +81,28 @@ export default function StudentDashboard() {
   const totalMissed = Math.max(0, totalSessions - totalPresent);
   const isEligible = totalSessions > 0 ? overall >= 75 : true;
 
-  const currentStudent =
-    studentOptions.find((s) => s.registrationNumber === selectedReg) || {
-      registrationNumber: selectedReg,
-      name: user?.name || `Student ${selectedReg}`,
-      branch: 'IoT & Automation',
-      semester: '5th',
-    };
-
   return (
     <Box sx={{ pb: 4 }}>
-      {/* Header & Student Switcher */}
       <Box
         sx={{
-          display: 'flex',
-          flexDirection: { xs: 'column', md: 'row' },
-          justifyContent: 'space-between',
-          alignItems: { xs: 'flex-start', md: 'center' },
-          gap: 2,
           mb: 3.5,
           pb: 2,
           borderBottom: '1px solid #e2e8f0',
         }}
       >
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 800, color: '#0f172a' }}>
-            Student Attendance Portal
-          </Typography>
-          <Typography variant="body2" sx={{ color: '#64748b', mt: 0.5 }}>
-            Student: <strong>{currentStudent.name}</strong> • Reg No: <strong>{selectedReg}</strong> • {currentStudent.branch || 'IoT & Automation'} ({currentStudent.semester || '5th'} Sem)
-          </Typography>
-        </Box>
-
-        {/* Profile Switcher */}
-        {studentOptions.length > 1 && (
-          <FormControl size="small" sx={{ minWidth: 220 }}>
-            <InputLabel>View Student Profile</InputLabel>
-            <Select
-              value={selectedReg}
-              label="View Student Profile"
-              onChange={(e) => setSelectedReg(e.target.value)}
-              sx={{ bgcolor: '#ffffff' }}
-            >
-              {studentOptions.map((s) => (
-                <MenuItem key={s.registrationNumber} value={s.registrationNumber}>
-                  {s.name} ({s.registrationNumber})
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-        )}
+        <Typography variant="h5" sx={{ fontWeight: 800, color: '#0f172a' }}>
+          Student Attendance Portal
+        </Typography>
+        <Typography variant="body2" sx={{ color: '#64748b', mt: 0.5 }}>
+          Student: <strong>{user?.name || 'Student'}</strong> • Reg No: <strong>{studentReg}</strong> • {user?.branch || 'IoT & Automation'} ({user?.semester || '5th'} Sem)
+        </Typography>
       </Box>
+
+      {error && (
+        <Alert severity="error" onClose={() => setError('')} sx={{ mb: 3, borderRadius: 2 }}>
+          {error}
+        </Alert>
+      )}
 
       {loading ? (
         <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
@@ -160,7 +110,7 @@ export default function StudentDashboard() {
         </Box>
       ) : (
         <Grid container spacing={3}>
-          {/* ── 1. AGGREGATE ATTENDANCE GAUGE ── */}
+          {/* 1. Aggregate Gauge */}
           <Grid item xs={12} md={4}>
             <Card sx={{ height: '100%', border: '1px solid #e0f2fe' }}>
               <Box
@@ -184,7 +134,6 @@ export default function StudentDashboard() {
                   Aggregate Attendance
                 </Typography>
 
-                {/* Circular Gauge */}
                 <Box sx={{ position: 'relative', display: 'inline-flex', mb: 2 }}>
                   <CircularProgress
                     variant="determinate"
@@ -234,7 +183,6 @@ export default function StudentDashboard() {
                   </Box>
                 </Box>
 
-                {/* Eligibility Badge */}
                 <Box sx={{ mb: 2.5 }}>
                   {totalSessions === 0 ? (
                     <Chip
@@ -259,7 +207,6 @@ export default function StudentDashboard() {
 
                 <Divider sx={{ my: 2, borderColor: '#e2e8f0' }} />
 
-                {/* Key Metric Counters */}
                 <Grid container spacing={1}>
                   <Grid item xs={4}>
                     <Typography variant="h6" sx={{ fontWeight: 800, color: '#10b981' }}>
@@ -290,8 +237,8 @@ export default function StudentDashboard() {
             </Card>
           </Grid>
 
-          {/* ── 2. SUBJECT-WISE CHART ── */}
-          <Grid item xs={12} md={8}>
+          {/* 2. Subject-wise Chart */}
+          <Grid item xs={12} md={5}>
             <Card sx={{ height: '100%', border: '1px solid #e0f2fe' }}>
               <CardContent sx={{ p: 3 }}>
                 <Typography variant="h6" sx={{ fontWeight: 700, mb: 1, color: '#0f172a' }}>
@@ -316,8 +263,8 @@ export default function StudentDashboard() {
                     <Typography variant="body2" sx={{ color: '#64748b', fontWeight: 600 }}>
                       No attendance records logged yet
                     </Typography>
-                    <Typography variant="caption" sx={{ color: '#94a3b8' }}>
-                      Once your professors take attendance, the subject breakdown chart will appear here.
+                    <Typography variant="caption" sx={{ color: '#94a3b8', px: 2, textAlign: 'center' }}>
+                      Once your professors complete sessions, subject rates appear here.
                     </Typography>
                   </Box>
                 )}
@@ -325,7 +272,16 @@ export default function StudentDashboard() {
             </Card>
           </Grid>
 
-          {/* ── 3. DETAILED PER-SUBJECT CARDS ── */}
+          {/* 3. Monthly Attendance Calendar */}
+          <Grid item xs={12} md={3}>
+            <Card sx={{ height: '100%', border: '1px solid #e0f2fe' }}>
+              <CardContent sx={{ p: 3 }}>
+                <AttendanceCalendar records={stats?.recentRecords || []} />
+              </CardContent>
+            </Card>
+          </Grid>
+
+          {/* 4. Per-subject Cards */}
           <Grid item xs={12}>
             <Typography variant="h6" sx={{ fontWeight: 700, mb: 2, color: '#0f172a' }}>
               Course Attendance Breakdown
@@ -353,12 +309,7 @@ export default function StudentDashboard() {
 
                         <Typography
                           variant="body2"
-                          sx={{
-                            fontWeight: 700,
-                            color: '#0f172a',
-                            mb: 1.5,
-                            minHeight: 38,
-                          }}
+                          sx={{ fontWeight: 700, color: '#0f172a', mb: 1.5, minHeight: 38 }}
                         >
                           {sName}
                         </Typography>
@@ -405,17 +356,14 @@ export default function StudentDashboard() {
             )}
           </Grid>
 
-          {/* ── 4. RECENT ATTENDANCE HISTORY TABLE ── */}
+          {/* 5. Recent Attendance Log */}
           <Grid item xs={12}>
             <Card sx={{ border: '1px solid #e0f2fe' }}>
               <CardContent sx={{ p: 3 }}>
                 <Typography variant="h6" sx={{ fontWeight: 700, mb: 2, color: '#0f172a' }}>
                   Recent Attendance Log
                 </Typography>
-                <AttendanceTable
-                  records={stats?.recentRecords || []}
-                  showSubject={true}
-                />
+                <AttendanceTable records={stats?.recentRecords || []} showSubject={true} />
               </CardContent>
             </Card>
           </Grid>

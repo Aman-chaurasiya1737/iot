@@ -36,10 +36,9 @@ COPY recognition/ ./recognition/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 # Copy data directories (dataset, embeddings, logs)
-# These can also be mounted as Docker volumes for persistence
 COPY dataset/ ./dataset/
 COPY embeddings/ ./embeddings/
-RUN mkdir -p logs uploads
+RUN mkdir -p logs
 
 # Environment defaults (override via -e or .env)
 ENV CAMERA_MODE=browser \

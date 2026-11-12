@@ -1,48 +1,77 @@
 """
 Authentication Routes
 ======================
-Handles user login via dynamic credentials verification (ID & Password)
-or Firebase ID token verification.
+Handles:
+- Dynamic credential login (ID + Password -> signed HS256 JWT)
+- Firebase ID token exchange -> signed HS256 JWT
+- Current user profile inspection (/me)
+- Authenticated password change (/change-password)
 """
 
 import logging
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
-from backend.models.schemas import LoginRequest, LoginResponse, DynamicLoginRequest
-from backend.services.auth_service import login_with_token, authenticate_dynamic
+from backend.config import settings
+from backend.models.schemas import (
+    ChangePasswordRequest,
+    DynamicLoginRequest,
+    LoginRequest,
+    LoginResponse,
+    MessageResponse,
+    UserProfile,
+)
+from backend.services.auth_service import (
+    authenticate_dynamic,
+    change_user_password,
+    login_with_token,
+    verify_firebase_token,
+)
+from backend.utils.security import extract_client_ip
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
 
 @router.post("/login-dynamic", response_model=LoginResponse)
-async def login_dynamic(request: DynamicLoginRequest):
-    """
-    Authenticate dynamically using ID and Password.
-    - Admin: 'admin' / password
-    - Professor: 5-digit ID / password
-    - Student: 7-digit ID / password
-    """
+async def login_dynamic(body: DynamicLoginRequest, request: Request):
+    """Authenticate dynamically using Registration Number / ID and Password."""
+    client_ip = extract_client_ip(dict(request.headers.raw), request.client)
     try:
-        result = await authenticate_dynamic(request.id, request.password)
+        result = await authenticate_dynamic(body.id, body.password, client_ip=client_ip)
         return LoginResponse(**result)
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error(f"Dynamic login error: {e}")
-        raise HTTPException(status_code=500, detail=f"Login failed: {str(e)}")
+    except Exception as exc:
+        logger.exception(f"Unexpected dynamic login error: {exc}")
+        detail = str(exc) if settings.DEBUG else "Authentication service error."
+        raise HTTPException(status_code=500, detail=detail)
 
 
 @router.post("/login", response_model=LoginResponse)
-async def login(request: LoginRequest):
-    """
-    Authenticate a user with a Firebase or local ID token.
-    """
+async def login(body: LoginRequest):
+    """Exchange a valid Firebase ID token for a backend JWT session."""
     try:
-        result = await login_with_token(request.id_token)
+        result = await login_with_token(body.id_token)
         return LoginResponse(**result)
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error(f"Login error: {e}")
-        raise HTTPException(status_code=500, detail=f"Login failed: {str(e)}")
+    except Exception as exc:
+        logger.exception(f"Firebase login error: {exc}")
+        detail = str(exc) if settings.DEBUG else "Login verification failed."
+        raise HTTPException(status_code=500, detail=detail)
+
+
+@router.get("/me", response_model=UserProfile)
+async def get_me(user=Depends(verify_firebase_token)):
+    """Return the authenticated user's current profile and role."""
+    return UserProfile(**user)
+
+
+@router.post("/change-password", response_model=MessageResponse)
+async def change_password(
+    body: ChangePasswordRequest,
+    user=Depends(verify_firebase_token),
+):
+    """Allow an authenticated user to change their own password."""
+    await change_user_password(user, body.current_password, body.new_password)
+    return MessageResponse(message="Password updated successfully.")

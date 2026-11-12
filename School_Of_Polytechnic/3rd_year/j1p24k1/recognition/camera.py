@@ -136,10 +136,6 @@ class CameraSource:
             and self._running
         )
 
-    def get_frame_count(self) -> int:
-        """Get total number of frames captured."""
-        return self._frame_count
-
     def release(self) -> None:
         """Release camera resources and stop capture thread."""
         logger.info("Releasing camera resources")
@@ -155,16 +151,6 @@ class CameraSource:
         self._frame = None
         self._frame_count = 0
         logger.info("Camera released successfully")
-
-    def __enter__(self):
-        """Context manager entry."""
-        self.open()
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        """Context manager exit."""
-        self.release()
-        return False
 
     def __del__(self):
         """Destructor — ensure resources are released."""

@@ -13,10 +13,8 @@ import {
   Dashboard as DashboardIcon,
   PlayArrow as PlayIcon,
   History as HistoryIcon,
-  People as PeopleIcon,
   Person as PersonIcon,
   BarChart as ChartIcon,
-  AdminPanelSettings as AdminIcon,
 } from '@mui/icons-material';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
@@ -35,27 +33,15 @@ const studentMenuItems = [
   { text: 'Attendance Details', icon: <ChartIcon />, path: '/student/attendance' },
 ];
 
-export default function Sidebar() {
+export default function Sidebar({ mobileOpen = false, onClose }) {
   const { role } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
   const menuItems = role === 'teacher' ? teacherMenuItems : studentMenuItems;
 
-  return (
-    <Drawer
-      variant="permanent"
-      sx={{
-        width: DRAWER_WIDTH,
-        flexShrink: 0,
-        '& .MuiDrawer-paper': {
-          width: DRAWER_WIDTH,
-          boxSizing: 'border-box',
-          bgcolor: '#ffffff',
-          borderRight: '1px solid #e2e8f0',
-        },
-      }}
-    >
+  const drawerContent = (
+    <>
       <Toolbar />
       <Box sx={{ p: 2, pt: 3 }}>
         <Typography
@@ -76,24 +62,20 @@ export default function Sidebar() {
           return (
             <ListItem key={item.text} disablePadding sx={{ mb: 0.5 }}>
               <ListItemButton
-                onClick={() => navigate(item.path)}
+                onClick={() => {
+                  navigate(item.path);
+                  if (onClose) onClose();
+                }}
                 sx={{
                   borderRadius: 2,
                   py: 1.1,
                   px: 2,
                   backgroundColor: isActive ? '#f0f9ff' : 'transparent',
                   borderLeft: isActive ? '3px solid #0284c7' : '3px solid transparent',
-                  '&:hover': {
-                    backgroundColor: '#f8fafc',
-                  },
+                  '&:hover': { backgroundColor: '#f8fafc' },
                 }}
               >
-                <ListItemIcon
-                  sx={{
-                    color: isActive ? '#0284c7' : '#64748b',
-                    minWidth: 38,
-                  }}
-                >
+                <ListItemIcon sx={{ color: isActive ? '#0284c7' : '#64748b', minWidth: 38 }}>
                   {item.icon}
                 </ListItemIcon>
                 <ListItemText
@@ -109,7 +91,47 @@ export default function Sidebar() {
           );
         })}
       </List>
-    </Drawer>
+    </>
+  );
+
+  return (
+    <Box component="nav" sx={{ width: { md: DRAWER_WIDTH }, flexShrink: { md: 0 } }}>
+      {/* Mobile temporary drawer */}
+      <Drawer
+        variant="temporary"
+        open={mobileOpen}
+        onClose={onClose}
+        ModalProps={{ keepMounted: true }}
+        sx={{
+          display: { xs: 'block', md: 'none' },
+          '& .MuiDrawer-paper': {
+            width: DRAWER_WIDTH,
+            boxSizing: 'border-box',
+            bgcolor: '#ffffff',
+            borderRight: '1px solid #e2e8f0',
+          },
+        }}
+      >
+        {drawerContent}
+      </Drawer>
+
+      {/* Desktop permanent drawer */}
+      <Drawer
+        variant="permanent"
+        sx={{
+          display: { xs: 'none', md: 'block' },
+          '& .MuiDrawer-paper': {
+            width: DRAWER_WIDTH,
+            boxSizing: 'border-box',
+            bgcolor: '#ffffff',
+            borderRight: '1px solid #e2e8f0',
+          },
+        }}
+        open
+      >
+        {drawerContent}
+      </Drawer>
+    </Box>
   );
 }
 

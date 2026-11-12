@@ -6,11 +6,12 @@ export const getAdminUsers = async () => {
 };
 
 export const addStudent = async (formData) => {
-  const res = await api.post('/admin/add-student', formData, {
-    headers: {
-      'Content-Type': 'multipart/form-data',
-    },
-  });
+  const res = await api.post('/admin/add-student', formData);
+  return res.data;
+};
+
+export const uploadStudentPhotos = async (regNo, formData) => {
+  const res = await api.post(`/admin/student/${regNo}/photos`, formData);
   return res.data;
 };
 
@@ -29,8 +30,7 @@ export const deleteProfessor = async (regNo) => {
   return res.data;
 };
 
-export const syncCsvRoster = async () => {
-  const res = await api.post('/admin/sync-csv');
+export const deleteSubjectAdmin = async (subjectId) => {
+  const res = await api.delete(`/subjects/${subjectId}`);
   return res.data;
 };
-

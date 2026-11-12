@@ -3,24 +3,42 @@ import api from './api';
 /**
  * Start an attendance session for a subject.
  */
-export const startAttendance = async (subjectId) => {
-  const response = await api.post('/attendance/start', { subjectId });
+export const startAttendance = async (subjectId, durationMinutes = null) => {
+  const payload = durationMinutes ? { subjectId, durationMinutes } : { subjectId };
+  const response = await api.post('/attendance/start', payload);
   return response.data;
 };
 
 /**
- * Stop the current attendance session.
+ * Stop an active attendance session.
  */
-export const stopAttendance = async () => {
-  const response = await api.post('/attendance/stop');
+export const stopAttendance = async (sessionId = null) => {
+  const payload = sessionId ? { sessionId } : {};
+  const response = await api.post('/attendance/stop', payload);
+  return response.data;
+};
+
+/**
+ * Stateless HTTP frame recognition endpoint (AWS Lambda & API Gateway compatible).
+ */
+export const recognizeFrame = async (sessionId, jpegBlob, includeAnnotated = false) => {
+  const formData = new FormData();
+  formData.append('file', jpegBlob, 'frame.jpg');
+  if (sessionId) {
+    formData.append('sessionId', sessionId);
+  }
+  formData.append('includeAnnotated', String(includeAnnotated));
+
+  const response = await api.post('/attendance/recognize-frame', formData);
   return response.data;
 };
 
 /**
  * Get the current session status.
  */
-export const getSessionStatus = async () => {
-  const response = await api.get('/attendance/status');
+export const getSessionStatus = async (sessionId = null) => {
+  const params = sessionId ? { sessionId } : {};
+  const response = await api.get('/attendance/status', { params });
   return response.data;
 };
 
@@ -33,14 +51,6 @@ export const getAttendanceHistory = async (params = {}) => {
 };
 
 /**
- * Get attendance sessions.
- */
-export const getAttendanceSessions = async (params = {}) => {
-  const response = await api.get('/attendance/sessions', { params });
-  return response.data;
-};
-
-/**
  * Get attendance stats for a student.
  */
 export const getStudentStats = async (studentId) => {
@@ -49,25 +59,31 @@ export const getStudentStats = async (studentId) => {
 };
 
 /**
- * Manually mark a student present (for teacher override or testing).
+ * Manually mark a student's attendance in the current/unfinalized session.
  */
-export const markStudentManual = async (registrationNumber, subjectId) => {
+export const markStudentManual = async (
+  registrationNumber,
+  subjectId,
+  sessionId = null,
+  status = 'present'
+) => {
   const response = await api.post('/attendance/mark-manual', {
     registrationNumber,
     subjectId,
+    sessionId,
+    status,
   });
   return response.data;
 };
 
 /**
- * Export attendance as CSV (returns blob).
+ * Export attendance as CSV (returns blob download).
  */
 export const exportAttendanceCSV = async (params = {}) => {
   const response = await api.get('/attendance/export', {
     params,
     responseType: 'blob',
   });
-  // Trigger download
   const url = window.URL.createObjectURL(new Blob([response.data]));
   const link = document.createElement('a');
   link.href = url;
@@ -78,61 +94,11 @@ export const exportAttendanceCSV = async (params = {}) => {
   window.URL.revokeObjectURL(url);
 };
 
-import { db } from '../firebase';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-
 /**
- * Submit and finalize attendance session to database (API + Firebase Firestore).
+ * Idempotently finalize and commit an attendance session on the backend.
  */
 export const submitAttendanceSession = async (data) => {
   const response = await api.post('/attendance/session/submit', data);
-
-  // Directly persist in Firebase Firestore
-  try {
-    const sessionId = response.data?.sessionId || `session_${Date.now()}`;
-    const subjectId = data.subjectId || 'IOT301';
-    const teacherId = data.teacherId || '12345';
-
-    // Save session in Firestore collection 'attendance_sessions'
-    await setDoc(doc(db, 'attendance_sessions', sessionId), {
-      sessionId,
-      subjectId,
-      teacherId,
-      timestamp: serverTimestamp(),
-      recordsCount: data.records?.length || 0,
-      status: 'completed',
-    }, { merge: true });
-
-    // Save student attendance in Firestore collection 'attendance_records'
-    if (data.records && Array.isArray(data.records)) {
-      for (const rec of data.records) {
-        const studentId = String(rec.registrationNumber || rec.studentId || '').trim();
-        if (studentId) {
-          const recId = `att_${studentId}_${sessionId}`;
-          await setDoc(doc(db, 'attendance_records', recId), {
-            id: recId,
-            studentId,
-            studentName: rec.name || `Student ${studentId}`,
-            subjectId,
-            sessionId,
-            timestamp: serverTimestamp(),
-            status: 'present',
-            confidence: rec.confidence || 0.95,
-          }, { merge: true });
-        }
-      }
-    }
-
-    // Update professor completed classes in Firestore collection 'professors'
-    if (response.data?.completedClasses !== undefined) {
-      await setDoc(doc(db, 'professors', teacherId), {
-        completedClasses: response.data.completedClasses,
-      }, { merge: true });
-    }
-  } catch (fe) {
-    console.warn('Firestore direct write notice:', fe);
-  }
-
   return response.data;
 };
 

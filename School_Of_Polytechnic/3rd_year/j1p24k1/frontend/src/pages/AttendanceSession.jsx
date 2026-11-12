@@ -13,7 +13,6 @@ import {
   Select,
   MenuItem,
   Chip,
-  Divider,
   CircularProgress,
 } from '@mui/material';
 import {
@@ -31,12 +30,12 @@ import { useAttendance } from '../hooks/useAttendance';
 import {
   startAttendance,
   stopAttendance,
+  getSessionStatus,
   markStudentManual,
   exportAttendanceCSV,
   submitAttendanceSession,
 } from '../services/attendanceService';
-import { getSubjects } from '../services/studentService';
-import { getAdminUsers } from '../services/adminService';
+import { getStudents, getSubjects } from '../services/studentService';
 import LiveFeed from '../components/LiveFeed';
 import CountdownTimer from '../components/CountdownTimer';
 import RecognizedList from '../components/RecognizedList';
@@ -46,13 +45,19 @@ export default function AttendanceSession() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const {
-    isConnected,
+    transportMode,
     currentFrame,
+    detectedFaces,
+    frameSize,
+    framesScanned,
     recognizedStudents,
     sessionInfo,
-    isSessionActive,
     cameraError,
     localVideoRef,
+    setSessionInfo,
+    setActiveSessionId,
+    addRecognizedStudent,
+    mergeRecognized,
     connect,
     disconnect,
     startBrowserCamera,
@@ -61,7 +66,8 @@ export default function AttendanceSession() {
   } = useAttendance();
 
   const [subjects, setSubjects] = useState([]);
-  const [subjectId, setSubjectId] = useState(location.state?.subjectId || 'IOT301');
+  const [subjectId, setSubjectId] = useState(location.state?.subjectId || '');
+  const [activeSessionId, setLocalActiveSessionId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [error, setError] = useState('');
@@ -73,55 +79,82 @@ export default function AttendanceSession() {
   const [snackbar, setSnackbar] = useState({ open: false, message: '' });
   const [registeredStudents, setRegisteredStudents] = useState([]);
 
-  // Load subjects & registered students
   useEffect(() => {
+    if (!user) return;
+    const teacherId = user.role === 'admin' ? undefined : (user.registrationNumber || user.uid);
+
     async function fetchData() {
       try {
-        const res = await getSubjects();
-        if (res.subjects && res.subjects.length > 0) {
-          setSubjects(res.subjects);
-          if (!location.state?.subjectId) {
-            setSubjectId(res.subjects[0].subjectId);
-          }
+        const res = await getSubjects(teacherId);
+        const list = res.subjects || [];
+        setSubjects(list);
+        if (!location.state?.subjectId && list.length > 0) {
+          setSubjectId(list[0].subjectId);
         }
       } catch (err) {
         console.warn('Failed to load subjects:', err);
       }
 
       try {
-        const usersRes = await getAdminUsers();
-        if (usersRes.students) {
+        const studRes = await getStudents();
+        if (studRes?.students) {
           setRegisteredStudents(
-            usersRes.students.map((s) => ({ reg: s.registrationNumber, name: s.name }))
+            studRes.students.map((s) => ({
+              reg: s.registrationNumber,
+              name: s.name,
+            }))
           );
         }
       } catch (err) {
-        setRegisteredStudents([
-          { reg: '12407347', name: 'Aman Chaurasiya (12407347)' },
-          { reg: '12401883', name: 'Chandni Singh (12401883)' },
-          { reg: '12406752', name: 'Suhaan Mittal (12406752)' },
-        ]);
+        console.warn('Failed to load student roster:', err);
+      }
+
+      // Restore active session if teacher refreshed mid-session
+      try {
+        const statusRes = await getSessionStatus();
+        if (statusRes?.active && statusRes.session) {
+          const sess = statusRes.session;
+          setLocalActiveSessionId(sess.sessionId);
+          setActiveSessionId(sess.sessionId);
+          setSubjectId(sess.subjectId);
+          setSessionInfo(sess);
+          setSessionStarted(true);
+          if (Array.isArray(statusRes.results) && statusRes.results.length > 0) {
+            mergeRecognized(
+              statusRes.results.map((r) => ({
+                registrationNumber: r.studentId,
+                name: r.studentName || r.studentId,
+                confidence: r.confidence || 0,
+                time: r.time || '',
+                status: r.status || 'present',
+              }))
+            );
+          }
+        }
+      } catch {
+        // No active session
       }
     }
+
     fetchData();
-  }, [location.state]);
+  }, [user, location.state, setActiveSessionId, setSessionInfo, mergeRecognized]);
 
-  // Connect WebSocket when component mounts
-  useEffect(() => {
-    connect();
-    return () => disconnect();
-  }, [connect, disconnect]);
-
-  // Show snackbar when new student is recognized
   useEffect(() => {
     if (recognizedStudents.length > 0) {
       const latest = recognizedStudents[0];
       setSnackbar({
         open: true,
-        message: `✓ ${latest.name} (${latest.registrationNumber}) recognized & marked present`,
+        message: `${latest.name} (${latest.registrationNumber}) marked present`,
       });
     }
   }, [recognizedStudents.length]);
+
+  useEffect(() => {
+    return () => {
+      stopBrowserCamera();
+      disconnect();
+    };
+  }, [stopBrowserCamera, disconnect]);
 
   const handleStart = async () => {
     if (!subjectId) {
@@ -134,33 +167,57 @@ export default function AttendanceSession() {
     setSubmitSuccess('');
     setSubmitted(false);
     setSessionStopped(false);
+
+    let startedSessionId = null;
     try {
       resetSession();
-      // Start browser camera FIRST so frames are ready when session opens
-      await startBrowserCamera();
-      await startAttendance(subjectId);
+      const startRes = await startAttendance(subjectId);
+      const sess = startRes.session;
+      startedSessionId = sess.sessionId;
+
+      setLocalActiveSessionId(startedSessionId);
+      setActiveSessionId(startedSessionId);
+      setSessionInfo(sess);
+
+      if (transportMode === 'ws') {
+        connect(startedSessionId);
+      }
+
+      await startBrowserCamera(startedSessionId);
       setSessionStarted(true);
-      setSnackbar({ open: true, message: '🚀 Live facial recognition session started!' });
+      setSnackbar({ open: true, message: 'Live facial recognition session started!' });
     } catch (err) {
-      const msg =
-        err.response?.data?.detail || err.message || 'Failed to start attendance session';
+      const msg = err.response?.data?.detail || err.message || 'Failed to start attendance session';
       setError(msg);
       stopBrowserCamera();
+      if (startedSessionId) {
+        try {
+          await stopAttendance(startedSessionId);
+        } catch {
+          // ignore cleanup failure
+        }
+        setLocalActiveSessionId(null);
+      }
     } finally {
       setLoading(false);
     }
   };
 
-  const handleStop = async () => {
+  const handleStop = useCallback(async () => {
     setLoading(true);
+    setError('');
     try {
       stopBrowserCamera();
-      await stopAttendance();
+      disconnect();
+      const res = await stopAttendance(activeSessionId);
+      if (res?.data?.sessionInfo) {
+        setSessionInfo(res.data.sessionInfo);
+      }
       setSessionStarted(false);
       setSessionStopped(true);
       setSnackbar({
         open: true,
-        message: 'Attendance session stopped. Review and click "Submit Attendance" to save.',
+        message: 'Session stopped. Review attendance and click "Submit Attendance" to finalize.',
       });
     } catch (err) {
       const msg = err.response?.data?.detail || err.message || 'Failed to stop session';
@@ -168,25 +225,41 @@ export default function AttendanceSession() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeSessionId, stopBrowserCamera, disconnect, setSessionInfo]);
 
-  const handleTimeUp = useCallback(() => {
+  const handleTimeUp = useCallback(async () => {
+    stopBrowserCamera();
+    disconnect();
+    if (activeSessionId) {
+      try {
+        await stopAttendance(activeSessionId);
+      } catch {
+        // Server lazily marks session expired on next read
+      }
+    }
     setSessionStarted(false);
     setSessionStopped(true);
     setSnackbar({
       open: true,
-      message: '⏰ Attendance timer completed! Please submit attendance.',
+      message: 'Session timer completed! Please submit attendance to finalize.',
     });
-  }, []);
+  }, [activeSessionId, stopBrowserCamera, disconnect]);
 
   const handleManualMark = async (regNo) => {
+    if (!subjectId) {
+      setError('Select a subject before marking attendance.');
+      return;
+    }
     try {
-      await markStudentManual(regNo, subjectId);
+      const res = await markStudentManual(regNo, subjectId, activeSessionId, 'present');
+      if (res?.sessionId && !activeSessionId) {
+        setLocalActiveSessionId(res.sessionId);
+        setActiveSessionId(res.sessionId);
+      }
+      if (res?.student) {
+        addRecognizedStudent(res.student);
+      }
       setManualSuccess(`Marked ${regNo} present!`);
-      setSnackbar({
-        open: true,
-        message: `✓ Student ${regNo} marked present`,
-      });
       setTimeout(() => setManualSuccess(''), 3000);
     } catch (err) {
       setError(err.response?.data?.detail || err.message || 'Failed to mark attendance');
@@ -198,18 +271,24 @@ export default function AttendanceSession() {
     setError('');
     try {
       const res = await submitAttendanceSession({
+        sessionId: activeSessionId,
         subjectId,
-        teacherId: user?.registrationNumber || '12345',
         records: recognizedStudents,
+        markAbsentRemaining: false,
       });
+      stopBrowserCamera();
+      disconnect();
+      setSessionStarted(false);
+      setSessionStopped(false);
       setSubmitted(true);
+      setLocalActiveSessionId(null);
+      setActiveSessionId(null);
       setSubmitSuccess(
-        res.message ||
-          `Attendance successfully submitted to database! ${recognizedStudents.length} student(s) recorded.`
+        res.message || `Attendance finalized! ${res.markedCount} student(s) recorded.`
       );
       setSnackbar({
         open: true,
-        message: '✓ Attendance successfully saved and committed to database!',
+        message: 'Attendance successfully finalized and saved!',
       });
     } catch (err) {
       setError(err.response?.data?.detail || err.message || 'Failed to submit attendance');
@@ -220,7 +299,6 @@ export default function AttendanceSession() {
 
   return (
     <Box sx={{ pb: 4 }}>
-      {/* Top Header */}
       <Box
         sx={{
           display: 'flex',
@@ -238,13 +316,11 @@ export default function AttendanceSession() {
             Live Attendance Session
           </Typography>
           <Typography variant="body2" sx={{ color: '#64748b', mt: 0.5 }}>
-            InsightFace real-time recognition via camera feed.
+            InsightFace real-time recognition via browser webcam ({transportMode.toUpperCase()} mode).
           </Typography>
         </Box>
 
-        {/* Action Controls */}
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-          {/* Subject Dropdown */}
           <FormControl size="small" sx={{ minWidth: 220 }}>
             <InputLabel>Select Course</InputLabel>
             <Select
@@ -260,7 +336,9 @@ export default function AttendanceSession() {
                 </MenuItem>
               ))}
               {subjects.length === 0 && (
-                <MenuItem value="IOT301">Internet of Things (IOT301)</MenuItem>
+                <MenuItem disabled value="">
+                  No assigned subjects found
+                </MenuItem>
               )}
             </Select>
           </FormControl>
@@ -299,21 +377,21 @@ export default function AttendanceSession() {
             </Button>
           )}
 
-          {/* Prominent Submit Attendance Button */}
           {(sessionStopped || recognizedStudents.length > 0) && !submitted && (
             <Button
               id="submit-attendance-btn"
               variant="contained"
               size="medium"
               color="success"
-              startIcon={submitLoading ? <CircularProgress size={18} sx={{ color: '#fff' }} /> : <SubmitIcon />}
+              startIcon={
+                submitLoading ? <CircularProgress size={18} sx={{ color: '#fff' }} /> : <SubmitIcon />
+              }
               onClick={handleSubmitAttendance}
-              disabled={submitLoading}
+              disabled={submitLoading || !subjectId}
               sx={{
                 bgcolor: '#10b981',
                 '&:hover': { bgcolor: '#059669' },
                 fontWeight: 700,
-                boxShadow: '0 2px 8px rgba(16, 185, 129, 0.3)',
               }}
             >
               {submitLoading ? 'Submitting...' : 'Submit Attendance'}
@@ -324,7 +402,7 @@ export default function AttendanceSession() {
             variant="outlined"
             size="medium"
             startIcon={<DownloadIcon />}
-            onClick={() => exportAttendanceCSV({ subjectId })}
+            onClick={() => exportAttendanceCSV(subjectId ? { subjectId } : {})}
             sx={{
               borderColor: '#cbd5e1',
               color: '#475569',
@@ -336,7 +414,6 @@ export default function AttendanceSession() {
         </Box>
       </Box>
 
-      {/* Submission Success Banner */}
       {submitted && (
         <Alert
           severity="success"
@@ -367,7 +444,6 @@ export default function AttendanceSession() {
         </Alert>
       )}
 
-      {/* Session Stopped Banner reminding to submit */}
       {sessionStopped && !submitted && (
         <Alert
           severity="info"
@@ -386,14 +462,13 @@ export default function AttendanceSession() {
             </Button>
           }
         >
-          Session is stopped. <strong>{recognizedStudents.length} student(s)</strong> marked present. Click "Submit Attendance Now" to commit to database.
+          Session stopped. <strong>{recognizedStudents.length} student(s)</strong> marked present. Click "Submit Attendance Now" to finalize.
         </Alert>
       )}
 
-      {/* Camera error banner */}
       {cameraError && (
         <Alert severity="warning" sx={{ mb: 3, borderRadius: 2 }}>
-          📷 {cameraError}
+          {cameraError}
         </Alert>
       )}
 
@@ -410,12 +485,14 @@ export default function AttendanceSession() {
       )}
 
       <Grid container spacing={3}>
-        {/* Live Camera Stream */}
         <Grid item xs={12} md={8}>
           <Card sx={{ height: '100%', border: '1px solid #e0f2fe', bgcolor: '#ffffff' }}>
             <CardContent sx={{ p: 2.5 }}>
               <LiveFeed
                 frame={currentFrame}
+                faces={detectedFaces}
+                frameSize={frameSize}
+                framesScanned={framesScanned}
                 isActive={sessionStarted}
                 localVideoRef={localVideoRef}
                 cameraError={cameraError}
@@ -424,20 +501,18 @@ export default function AttendanceSession() {
           </Card>
         </Grid>
 
-        {/* Sidebar: Countdown & Recognized List & Quick Mark */}
         <Grid item xs={12} md={4}>
-          {/* Countdown Timer */}
           <Card sx={{ mb: 2.5, border: '1px solid #e0f2fe', bgcolor: '#ffffff' }}>
             <CardContent sx={{ p: 2.5 }}>
               <CountdownTimer
-                durationMinutes={5}
+                endTime={sessionInfo?.endTime}
+                durationMinutes={sessionInfo?.durationMinutes || 5}
                 isActive={sessionStarted}
                 onTimeUp={handleTimeUp}
               />
             </CardContent>
           </Card>
 
-          {/* Registered Students Manual Mark Override */}
           <Card sx={{ mb: 2.5, border: '1px solid #e0f2fe', bgcolor: '#ffffff' }}>
             <CardContent sx={{ p: 2.5 }}>
               <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
@@ -453,10 +528,7 @@ export default function AttendanceSession() {
 
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 220, overflowY: 'auto' }}>
                 {registeredStudents.map((s) => {
-                  const isMarked = recognizedStudents.some(
-                    (r) => r.registrationNumber === s.reg
-                  );
-
+                  const isMarked = recognizedStudents.some((r) => r.registrationNumber === s.reg);
                   return (
                     <Box
                       key={s.reg}
@@ -491,6 +563,7 @@ export default function AttendanceSession() {
                         <Button
                           size="small"
                           variant="outlined"
+                          disabled={submitted}
                           onClick={() => handleManualMark(s.reg)}
                           sx={{
                             fontSize: '0.75rem',
@@ -501,10 +574,7 @@ export default function AttendanceSession() {
                             bgcolor: '#f0f9ff',
                             textTransform: 'none',
                             fontWeight: 600,
-                            '&:hover': {
-                              borderColor: '#0369a1',
-                              bgcolor: '#e0f2fe',
-                            },
+                            '&:hover': { borderColor: '#0369a1', bgcolor: '#e0f2fe' },
                           }}
                         >
                           Mark Present
@@ -515,14 +585,13 @@ export default function AttendanceSession() {
                 })}
                 {registeredStudents.length === 0 && (
                   <Typography variant="caption" sx={{ color: '#94a3b8', textAlign: 'center', py: 2 }}>
-                    No registered students found. Add students in Admin Dashboard.
+                    No registered students found.
                   </Typography>
                 )}
               </Box>
             </CardContent>
           </Card>
 
-          {/* Live Recognized Students Stream */}
           <Card sx={{ border: '1px solid #e0f2fe', bgcolor: '#ffffff' }}>
             <CardContent sx={{ p: 2.5 }}>
               <RecognizedList students={recognizedStudents} />
@@ -531,7 +600,6 @@ export default function AttendanceSession() {
         </Grid>
       </Grid>
 
-      {/* Snackbar notifications */}
       <Snackbar
         open={snackbar.open}
         autoHideDuration={4000}

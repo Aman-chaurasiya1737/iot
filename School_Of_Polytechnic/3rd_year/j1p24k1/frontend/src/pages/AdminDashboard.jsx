@@ -21,21 +21,30 @@ import {
   Chip,
   IconButton,
   Tooltip,
-  Divider,
+  FormControl,
+  InputLabel,
+  Select,
+  MenuItem,
 } from '@mui/material';
 import {
   PersonAdd as StudentAddIcon,
   SupervisorAccount as ProfessorAddIcon,
   CloudUpload as UploadIcon,
   Delete as DeleteIcon,
-  CheckCircle as SuccessIcon,
   AdminPanelSettings as AdminIcon,
   Logout as LogoutIcon,
   School as SchoolIcon,
   Badge as BadgeIcon,
   FaceRetouchingNatural as FaceIcon,
-  Lock as LockIcon,
+  MenuBook as SubjectIcon,
+  AddAPhoto as PhotoTrainIcon,
 } from '@mui/icons-material';
+import {
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+} from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import { logoutUser } from '../services/authService';
 import {
@@ -44,61 +53,69 @@ import {
   addProfessor,
   deleteStudent,
   deleteProfessor,
-  syncCsvRoster,
+  deleteSubjectAdmin,
+  uploadStudentPhotos,
 } from '../services/adminService';
-import { Sync as SyncIcon } from '@mui/icons-material';
+import { createSubject } from '../services/studentService';
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
-  const [currentTab, setCurrentTab] = useState(0); // 0: Add Student, 1: Add Professor, 2: Roster Directory
+  const [currentTab, setCurrentTab] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [rosterLoading, setRosterLoading] = useState(true);
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Roster state
   const [studentsList, setStudentsList] = useState([]);
   const [professorsList, setProfessorsList] = useState([]);
+  const [subjectsList, setSubjectsList] = useState([]);
 
-  // Student Form State
+  // Student Form
   const [studentName, setStudentName] = useState('');
   const [studentRegNo, setStudentRegNo] = useState('');
-  const [studentPassword, setStudentPassword] = useState('admin');
+  const [studentPassword, setStudentPassword] = useState('');
   const [studentBranch, setStudentBranch] = useState('IoT & Automation');
   const [studentSemester, setStudentSemester] = useState('5th');
   const [selectedPhotos, setSelectedPhotos] = useState([]);
   const [photoPreviews, setPhotoPreviews] = useState([]);
 
-  // Professor Form State
+  // Professor Form
   const [profName, setProfName] = useState('');
   const [profRegNo, setProfRegNo] = useState('');
-  const [profPassword, setProfPassword] = useState('admin');
+  const [profPassword, setProfPassword] = useState('');
   const [profDept, setProfDept] = useState('IoT & Computer Science');
+
+  // Subject Form
+  const [subjectCode, setSubjectCode] = useState('');
+  const [subjectName, setSubjectName] = useState('');
+  const [subjectTeacherId, setSubjectTeacherId] = useState('');
+
+  // Retrain Photos Dialog State
+  const [retrainTarget, setRetrainTarget] = useState(null);
+  const [retrainPhotos, setRetrainPhotos] = useState([]);
+  const [retrainPreviews, setRetrainPreviews] = useState([]);
 
   useEffect(() => {
     loadRoster();
   }, []);
 
   const loadRoster = async () => {
-    setRosterLoading(true);
     try {
       const data = await getAdminUsers();
       setStudentsList(data.students || []);
       setProfessorsList(data.professors || []);
+      setSubjectsList(data.subjects || []);
+      if ((data.professors || []).length > 0 && !subjectTeacherId) {
+        setSubjectTeacherId(data.professors[0].registrationNumber);
+      }
     } catch (err) {
-      console.error('Failed to load roster:', err);
-    } finally {
-      setRosterLoading(false);
+      setErrorMessage(err.response?.data?.detail || 'Failed to load user directory.');
     }
   };
 
   const handlePhotoSelect = (e) => {
-    const files = Array.from(e.target.files);
+    const files = Array.from(e.target.files || []);
     setSelectedPhotos(files);
-
-    // Create image previews
-    const previews = files.map((file) => URL.createObjectURL(file));
-    setPhotoPreviews(previews);
+    setPhotoPreviews(files.map((file) => URL.createObjectURL(file)));
   };
 
   const handleAddStudent = async (e) => {
@@ -108,7 +125,11 @@ export default function AdminDashboard() {
 
     const cleanReg = studentRegNo.trim();
     if (cleanReg.length !== 7 && cleanReg.length !== 8) {
-      setErrorMessage(`Student Registration Number must be 7 or 8 characters/digits! Current: ${cleanReg.length}`);
+      setErrorMessage('Student Registration Number must be 7 or 8 alphanumeric characters.');
+      return;
+    }
+    if (studentPassword.trim().length < 6) {
+      setErrorMessage('Password must be at least 6 characters long.');
       return;
     }
 
@@ -121,24 +142,20 @@ export default function AdminDashboard() {
       formData.append('branch', studentBranch.trim());
       formData.append('semester', studentSemester.trim());
 
-      for (let i = 0; i < selectedPhotos.length; i++) {
-        formData.append('photos', selectedPhotos[i]);
+      for (const photo of selectedPhotos) {
+        formData.append('photos', photo);
       }
 
       const res = await addStudent(formData);
-      setSuccessMessage(res.message || 'Student added and face model trained successfully!');
+      setSuccessMessage(res.message || 'Student registered successfully!');
 
-      // Reset form
       setStudentName('');
       setStudentRegNo('');
-      setStudentPassword('admin');
+      setStudentPassword('');
       setSelectedPhotos([]);
       setPhotoPreviews([]);
-
-      // Reload roster
       await loadRoster();
     } catch (err) {
-      console.error('Error adding student:', err);
       setErrorMessage(err.response?.data?.detail || err.message || 'Failed to register student');
     } finally {
       setLoading(false);
@@ -152,7 +169,11 @@ export default function AdminDashboard() {
 
     const cleanReg = profRegNo.trim();
     if (cleanReg.length !== 5) {
-      setErrorMessage(`Professor ID must be exactly 5 characters/digits! Current: ${cleanReg.length}`);
+      setErrorMessage('Professor ID must be exactly 5 alphanumeric characters.');
+      return;
+    }
+    if (profPassword.trim().length < 6) {
+      setErrorMessage('Password must be at least 6 characters long.');
       return;
     }
 
@@ -166,56 +187,69 @@ export default function AdminDashboard() {
 
       const res = await addProfessor(formData);
       setSuccessMessage(res.message || 'Professor registered successfully!');
-
-      // Reset form
       setProfName('');
       setProfRegNo('');
-      setProfPassword('admin');
-
-      // Reload roster
+      setProfPassword('');
       await loadRoster();
     } catch (err) {
-      console.error('Error adding professor:', err);
       setErrorMessage(err.response?.data?.detail || err.message || 'Failed to register professor');
     } finally {
       setLoading(false);
     }
   };
 
+  const handleAddSubject = async (e) => {
+    e.preventDefault();
+    setErrorMessage('');
+    setSuccessMessage('');
+    setLoading(true);
+    try {
+      const res = await createSubject({
+        subjectId: subjectCode.trim().toUpperCase(),
+        subjectName: subjectName.trim(),
+        teacherId: subjectTeacherId.trim(),
+      });
+      setSuccessMessage(res.message || 'Subject created successfully!');
+      setSubjectCode('');
+      setSubjectName('');
+      await loadRoster();
+    } catch (err) {
+      setErrorMessage(err.response?.data?.detail || err.message || 'Failed to create subject');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleDeleteStudent = async (regNo) => {
-    if (!window.confirm(`Are you sure you want to delete Student ${regNo}?`)) return;
+    if (!window.confirm(`Delete Student ${regNo}?`)) return;
     try {
       await deleteStudent(regNo);
       setSuccessMessage(`Student ${regNo} deleted successfully.`);
       await loadRoster();
     } catch (err) {
-      setErrorMessage(err.message || 'Failed to delete student');
+      setErrorMessage(err.response?.data?.detail || err.message || 'Failed to delete student');
     }
   };
 
   const handleDeleteProfessor = async (regNo) => {
-    if (!window.confirm(`Are you sure you want to delete Professor ${regNo}?`)) return;
+    if (!window.confirm(`Delete Professor ${regNo}?`)) return;
     try {
       await deleteProfessor(regNo);
       setSuccessMessage(`Professor ${regNo} deleted successfully.`);
       await loadRoster();
     } catch (err) {
-      setErrorMessage(err.message || 'Failed to delete professor');
+      setErrorMessage(err.response?.data?.detail || err.message || 'Failed to delete professor');
     }
   };
 
-  const handleSyncCsv = async () => {
-    setLoading(true);
-    setSuccessMessage('');
-    setErrorMessage('');
+  const handleDeleteSubject = async (sid) => {
+    if (!window.confirm(`Delete Subject ${sid}?`)) return;
     try {
-      const res = await syncCsvRoster();
-      setSuccessMessage(res.message || 'Successfully synced users from students.csv and teacher.csv!');
+      await deleteSubjectAdmin(sid);
+      setSuccessMessage(`Subject ${sid} deleted successfully.`);
       await loadRoster();
     } catch (err) {
-      setErrorMessage(err.response?.data?.detail || err.message || 'Failed to sync from CSV');
-    } finally {
-      setLoading(false);
+      setErrorMessage(err.response?.data?.detail || err.message || 'Failed to delete subject');
     }
   };
 
@@ -224,9 +258,39 @@ export default function AdminDashboard() {
     navigate('/login');
   };
 
+  const handleOpenRetrain = (student) => {
+    setRetrainTarget(student);
+    setRetrainPhotos([]);
+    setRetrainPreviews([]);
+  };
+
+  const handleRetrainSubmit = async () => {
+    if (!retrainTarget || retrainPhotos.length === 0) return;
+    setLoading(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      const formData = new FormData();
+      for (const file of retrainPhotos) {
+        formData.append('photos', file);
+      }
+      const res = await uploadStudentPhotos(retrainTarget.registrationNumber, formData);
+      setSuccessMessage(
+        `${retrainTarget.name} (${retrainTarget.registrationNumber}): ${res.message || 'Face photos trained!'}`
+      );
+      setRetrainTarget(null);
+      setRetrainPhotos([]);
+      setRetrainPreviews([]);
+      await loadRoster();
+    } catch (err) {
+      setErrorMessage(err.response?.data?.detail || err.message || 'Failed to train face photos.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: '#f8fafc', p: { xs: 2, md: 4 } }}>
-      {/* Top Header */}
       <Box
         sx={{
           display: 'flex',
@@ -255,47 +319,27 @@ export default function AdminDashboard() {
               Admin Dashboard
             </Typography>
             <Typography variant="body2" sx={{ color: '#64748b' }}>
-              Academic Portal User Management & Face Recognition Training
+              User Management, Subjects & Face Recognition Training
             </Typography>
           </Box>
         </Box>
 
-        <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
-          <Button
-            id="sync-csv-btn"
-            variant="contained"
-            size="small"
-            startIcon={loading ? <CircularProgress size={16} sx={{ color: '#fff' }} /> : <SyncIcon />}
-            onClick={handleSyncCsv}
-            disabled={loading}
-            sx={{
-              bgcolor: '#0284c7',
-              '&:hover': { bgcolor: '#0369a1' },
-              fontWeight: 700,
-              textTransform: 'none',
-            }}
-          >
-            Sync from CSV
-          </Button>
-
-          <Button
-            variant="outlined"
-            color="inherit"
-            size="small"
-            startIcon={<LogoutIcon />}
-            onClick={handleLogout}
-            sx={{
-              borderColor: '#cbd5e1',
-              color: '#475569',
-              '&:hover': { borderColor: '#ef4444', color: '#ef4444' },
-            }}
-          >
-            Logout
-          </Button>
-        </Box>
+        <Button
+          variant="outlined"
+          color="inherit"
+          size="small"
+          startIcon={<LogoutIcon />}
+          onClick={handleLogout}
+          sx={{
+            borderColor: '#cbd5e1',
+            color: '#475569',
+            '&:hover': { borderColor: '#ef4444', color: '#ef4444' },
+          }}
+        >
+          Logout
+        </Button>
       </Box>
 
-      {/* Quick Summary Cards */}
       <Grid container spacing={3} sx={{ mb: 4 }}>
         <Grid item xs={12} sm={4}>
           <Card sx={{ bgcolor: '#ffffff', border: '1px solid #e0f2fe' }}>
@@ -352,7 +396,6 @@ export default function AdminDashboard() {
         </Grid>
       </Grid>
 
-      {/* Notifications */}
       {successMessage && (
         <Alert severity="success" onClose={() => setSuccessMessage('')} sx={{ mb: 3, borderRadius: 2 }}>
           {successMessage}
@@ -364,7 +407,6 @@ export default function AdminDashboard() {
         </Alert>
       )}
 
-      {/* Navigation Tabs */}
       <Box sx={{ borderBottom: 1, borderColor: '#e2e8f0', mb: 3 }}>
         <Tabs
           value={currentTab}
@@ -373,6 +415,8 @@ export default function AdminDashboard() {
             setSuccessMessage('');
             setErrorMessage('');
           }}
+          variant="scrollable"
+          scrollButtons="auto"
           sx={{
             '& .MuiTab-root': {
               textTransform: 'none',
@@ -389,22 +433,23 @@ export default function AdminDashboard() {
             },
           }}
         >
-          <Tab icon={<StudentAddIcon />} iconPosition="start" label="Add New Student (7 or 8-digit ID)" />
-          <Tab icon={<ProfessorAddIcon />} iconPosition="start" label="Add New Professor (5-digit ID)" />
+          <Tab icon={<StudentAddIcon />} iconPosition="start" label="Add Student (7-8 chars)" />
+          <Tab icon={<ProfessorAddIcon />} iconPosition="start" label="Add Professor (5 chars)" />
+          <Tab icon={<SubjectIcon />} iconPosition="start" label="Subjects" />
           <Tab icon={<BadgeIcon />} iconPosition="start" label="Registered Roster" />
         </Tabs>
       </Box>
 
-      {/* TAB 0: ADD NEW STUDENT */}
+      {/* TAB 0: ADD STUDENT */}
       {currentTab === 0 && (
-        <Card sx={{ maxWidth: 850, mx: 'auto', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
+        <Card sx={{ maxWidth: 850, mx: 'auto', border: '1px solid #e2e8f0' }}>
           <CardContent sx={{ p: 4 }}>
             <Box sx={{ mb: 3 }}>
               <Typography variant="h6" sx={{ fontWeight: 700, color: '#0f172a' }}>
                 Register New Student
               </Typography>
               <Typography variant="body2" sx={{ color: '#64748b' }}>
-                Student Registration Number must be <strong>7 or 8 characters</strong>. Upload face photos to train the recognition model.
+                Registration Number must be <strong>7 or 8 alphanumeric characters</strong>. Password requires at least 6 characters.
               </Typography>
             </Box>
 
@@ -418,24 +463,19 @@ export default function AdminDashboard() {
                     required
                     value={studentName}
                     onChange={(e) => setStudentName(e.target.value)}
-                    placeholder="e.g. Full Name"
                   />
                 </Grid>
 
                 <Grid item xs={12} sm={6}>
                   <TextField
                     id="student-regno"
-                    label="Registration Number (7 or 8 Digits)"
+                    label="Registration Number (7 or 8 chars)"
                     fullWidth
                     required
                     value={studentRegNo}
                     onChange={(e) => setStudentRegNo(e.target.value.trim())}
-                    placeholder="e.g. 12401883 or 7654321"
-                    helperText={`${studentRegNo.length} characters ${
-                      studentRegNo.length > 0 && studentRegNo.length !== 7 && studentRegNo.length !== 8
-                        ? '❌ Must be 7 or 8 digits'
-                        : '✓'
-                    }`}
+                    placeholder="e.g. 12401883"
+                    helperText={`${studentRegNo.length} characters`}
                     error={studentRegNo.length > 0 && studentRegNo.length !== 7 && studentRegNo.length !== 8}
                   />
                 </Grid>
@@ -443,13 +483,12 @@ export default function AdminDashboard() {
                 <Grid item xs={12} sm={6}>
                   <TextField
                     id="student-password"
-                    label="Password"
+                    label="Initial Password (min 6 chars)"
                     type="password"
                     fullWidth
                     required
                     value={studentPassword}
                     onChange={(e) => setStudentPassword(e.target.value)}
-                    placeholder="e.g. admin"
                   />
                 </Grid>
 
@@ -471,7 +510,6 @@ export default function AdminDashboard() {
                   />
                 </Grid>
 
-                {/* Face Photos Upload Section */}
                 <Grid item xs={12}>
                   <Box
                     sx={{
@@ -487,7 +525,7 @@ export default function AdminDashboard() {
                       Upload Face Photos for AI Recognition Model
                     </Typography>
                     <Typography variant="body2" sx={{ color: '#64748b', mb: 2 }}>
-                      Upload 2 to 5 clear photos of the student's face so InsightFace can extract embeddings.
+                      Upload 2 to 5 clear JPEG/PNG photos of the student&apos;s face.
                     </Typography>
 
                     <Button
@@ -503,7 +541,7 @@ export default function AdminDashboard() {
                         type="file"
                         hidden
                         multiple
-                        accept="image/*"
+                        accept="image/jpeg,image/png,image/webp"
                         onChange={handlePhotoSelect}
                       />
                     </Button>
@@ -543,12 +581,7 @@ export default function AdminDashboard() {
                     fullWidth
                     size="large"
                     disabled={loading || (studentRegNo.length !== 7 && studentRegNo.length !== 8)}
-                    sx={{
-                      py: 1.4,
-                      bgcolor: '#0284c7',
-                      fontSize: '1rem',
-                      '&:hover': { bgcolor: '#0369a1' },
-                    }}
+                    sx={{ py: 1.4, bgcolor: '#0284c7', fontSize: '1rem' }}
                   >
                     {loading ? (
                       <CircularProgress size={24} sx={{ color: '#fff' }} />
@@ -563,16 +596,16 @@ export default function AdminDashboard() {
         </Card>
       )}
 
-      {/* TAB 1: ADD NEW PROFESSOR */}
+      {/* TAB 1: ADD PROFESSOR */}
       {currentTab === 1 && (
-        <Card sx={{ maxWidth: 700, mx: 'auto', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
+        <Card sx={{ maxWidth: 700, mx: 'auto', border: '1px solid #e2e8f0' }}>
           <CardContent sx={{ p: 4 }}>
             <Box sx={{ mb: 3 }}>
               <Typography variant="h6" sx={{ fontWeight: 700, color: '#0f172a' }}>
                 Register New Professor / Faculty
               </Typography>
               <Typography variant="body2" sx={{ color: '#64748b' }}>
-                Professor Registration Number must be strictly <strong>5 characters</strong>.
+                Professor ID must be strictly <strong>5 alphanumeric characters</strong>. Password requires at least 6 characters.
               </Typography>
             </Box>
 
@@ -586,22 +619,19 @@ export default function AdminDashboard() {
                     required
                     value={profName}
                     onChange={(e) => setProfName(e.target.value)}
-                    placeholder="e.g. Prof. Sharma"
                   />
                 </Grid>
 
                 <Grid item xs={12} sm={6}>
                   <TextField
                     id="prof-regno"
-                    label="Employee / Faculty ID (5 Digits)"
+                    label="Employee / Faculty ID (5 chars)"
                     fullWidth
                     required
                     value={profRegNo}
                     onChange={(e) => setProfRegNo(e.target.value.trim())}
                     placeholder="e.g. 12345"
-                    helperText={`${profRegNo.length}/5 characters ${
-                      profRegNo.length > 0 && profRegNo.length !== 5 ? '❌ Must be exactly 5' : '✓'
-                    }`}
+                    helperText={`${profRegNo.length}/5 characters`}
                     error={profRegNo.length > 0 && profRegNo.length !== 5}
                   />
                 </Grid>
@@ -609,13 +639,12 @@ export default function AdminDashboard() {
                 <Grid item xs={12} sm={6}>
                   <TextField
                     id="prof-password"
-                    label="Password"
+                    label="Initial Password (min 6 chars)"
                     type="password"
                     fullWidth
                     required
                     value={profPassword}
                     onChange={(e) => setProfPassword(e.target.value)}
-                    placeholder="e.g. admin"
                   />
                 </Grid>
 
@@ -636,18 +665,9 @@ export default function AdminDashboard() {
                     fullWidth
                     size="large"
                     disabled={loading || profRegNo.length !== 5}
-                    sx={{
-                      py: 1.4,
-                      bgcolor: '#0284c7',
-                      fontSize: '1rem',
-                      '&:hover': { bgcolor: '#0369a1' },
-                    }}
+                    sx={{ py: 1.4, bgcolor: '#0284c7', fontSize: '1rem' }}
                   >
-                    {loading ? (
-                      <CircularProgress size={24} sx={{ color: '#fff' }} />
-                    ) : (
-                      'Register Professor'
-                    )}
+                    {loading ? <CircularProgress size={24} sx={{ color: '#fff' }} /> : 'Register Professor'}
                   </Button>
                 </Grid>
               </Grid>
@@ -656,25 +676,100 @@ export default function AdminDashboard() {
         </Card>
       )}
 
-      {/* TAB 2: ROSTER DIRECTORY */}
+      {/* TAB 2: SUBJECTS */}
       {currentTab === 2 && (
+        <Grid container spacing={3}>
+          <Grid item xs={12} md={5}>
+            <Card sx={{ border: '1px solid #e2e8f0' }}>
+              <CardContent sx={{ p: 3 }}>
+                <Typography variant="h6" sx={{ fontWeight: 700, mb: 2, color: '#0f172a' }}>
+                  Create & Assign Subject
+                </Typography>
+                <Box component="form" onSubmit={handleAddSubject} sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <TextField
+                    label="Subject Code"
+                    placeholder="e.g. CS302"
+                    required
+                    value={subjectCode}
+                    onChange={(e) => setSubjectCode(e.target.value.toUpperCase())}
+                  />
+                  <TextField
+                    label="Subject Name"
+                    placeholder="e.g. Embedded IoT Systems"
+                    required
+                    value={subjectName}
+                    onChange={(e) => setSubjectName(e.target.value)}
+                  />
+                  <FormControl fullWidth required>
+                    <InputLabel>Assigned Professor</InputLabel>
+                    <Select
+                      value={subjectTeacherId}
+                      label="Assigned Professor"
+                      onChange={(e) => setSubjectTeacherId(e.target.value)}
+                    >
+                      {professorsList.map((p) => (
+                        <MenuItem key={p.registrationNumber} value={p.registrationNumber}>
+                          {p.name} ({p.registrationNumber})
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                  <Button
+                    type="submit"
+                    variant="contained"
+                    disabled={loading || !subjectCode || !subjectName || !subjectTeacherId}
+                  >
+                    Create Subject
+                  </Button>
+                </Box>
+              </CardContent>
+            </Card>
+          </Grid>
+
+          <Grid item xs={12} md={7}>
+            <TableContainer component={Paper} sx={{ border: '1px solid #e2e8f0', borderRadius: 2 }}>
+              <Table>
+                <TableHead sx={{ bgcolor: '#f8fafc' }}>
+                  <TableRow>
+                    <TableCell sx={{ fontWeight: 700 }}>Code</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Subject Name</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Teacher ID</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>Action</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {subjectsList.map((sub) => (
+                    <TableRow key={sub.subjectId} hover>
+                      <TableCell sx={{ fontWeight: 700, color: '#0284c7' }}>{sub.subjectId}</TableCell>
+                      <TableCell>{sub.subjectName}</TableCell>
+                      <TableCell>{sub.teacherId}</TableCell>
+                      <TableCell align="right">
+                        <IconButton size="small" color="error" onClick={() => handleDeleteSubject(sub.subjectId)}>
+                          <DeleteIcon fontSize="small" />
+                        </IconButton>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {subjectsList.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={4} align="center" sx={{ py: 3, color: '#94a3b8' }}>
+                        No subjects created yet.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Grid>
+        </Grid>
+      )}
+
+      {/* TAB 3: ROSTER DIRECTORY */}
+      {currentTab === 3 && (
         <Box>
-          {/* Students Section */}
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-            <Typography variant="h6" sx={{ fontWeight: 700, color: '#0f172a' }}>
-              Registered Students (Trained Model & Rostered)
-            </Typography>
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<SyncIcon />}
-              onClick={handleSyncCsv}
-              disabled={loading}
-              sx={{ borderColor: '#bae6fd', color: '#0284c7', textTransform: 'none', fontWeight: 600 }}
-            >
-              Re-sync External CSVs
-            </Button>
-          </Box>
+          <Typography variant="h6" sx={{ fontWeight: 700, mb: 2, color: '#0f172a' }}>
+            Registered Students
+          </Typography>
           <TableContainer component={Paper} sx={{ mb: 4, border: '1px solid #e2e8f0', borderRadius: 2 }}>
             <Table>
               <TableHead sx={{ bgcolor: '#f8fafc' }}>
@@ -708,6 +803,15 @@ export default function AdminDashboard() {
                       />
                     </TableCell>
                     <TableCell align="right">
+                      <Tooltip title="Upload / Retrain Face Photos">
+                        <IconButton
+                          size="small"
+                          color="primary"
+                          onClick={() => handleOpenRetrain(student)}
+                        >
+                          <PhotoTrainIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
                       <Tooltip title="Delete Student">
                         <IconButton
                           size="small"
@@ -723,7 +827,7 @@ export default function AdminDashboard() {
                 {studentsList.length === 0 && (
                   <TableRow>
                     <TableCell colSpan={6} align="center" sx={{ py: 3, color: '#94a3b8' }}>
-                      No students registered yet. Add one from the "Add New Student" tab.
+                      No students registered yet.
                     </TableCell>
                   </TableRow>
                 )}
@@ -731,18 +835,17 @@ export default function AdminDashboard() {
             </Table>
           </TableContainer>
 
-          {/* Professors Section */}
           <Typography variant="h6" sx={{ fontWeight: 700, mb: 2, color: '#0f172a' }}>
-            Registered Professors (5-digit ID)
+            Registered Professors
           </Typography>
           <TableContainer component={Paper} sx={{ border: '1px solid #e2e8f0', borderRadius: 2 }}>
             <Table>
               <TableHead sx={{ bgcolor: '#f8fafc' }}>
                 <TableRow>
-                  <TableCell sx={{ fontWeight: 700, color: '#475569' }}>Employee / ID</TableCell>
+                  <TableCell sx={{ fontWeight: 700, color: '#475569' }}>Faculty ID</TableCell>
                   <TableCell sx={{ fontWeight: 700, color: '#475569' }}>Name</TableCell>
                   <TableCell sx={{ fontWeight: 700, color: '#475569' }}>Department</TableCell>
-                  <TableCell sx={{ fontWeight: 700, color: '#475569' }}>Role</TableCell>
+                  <TableCell sx={{ fontWeight: 700, color: '#475569' }}>Classes</TableCell>
                   <TableCell align="right" sx={{ fontWeight: 700, color: '#475569' }}>Action</TableCell>
                 </TableRow>
               </TableHead>
@@ -755,11 +858,7 @@ export default function AdminDashboard() {
                     <TableCell sx={{ fontWeight: 600 }}>{prof.name}</TableCell>
                     <TableCell sx={{ color: '#64748b' }}>{prof.department || 'IoT'}</TableCell>
                     <TableCell>
-                      <Chip
-                        size="small"
-                        label="Faculty"
-                        sx={{ bgcolor: '#e0f2fe', color: '#0369a1', fontWeight: 700 }}
-                      />
+                      {prof.completedClasses || 0} / {prof.assignedClasses || 20}
                     </TableCell>
                     <TableCell align="right">
                       <Tooltip title="Delete Professor">
@@ -786,6 +885,68 @@ export default function AdminDashboard() {
           </TableContainer>
         </Box>
       )}
+
+      {/* Retrain / Upload Photos Dialog */}
+      <Dialog
+        open={Boolean(retrainTarget)}
+        onClose={() => !loading && setRetrainTarget(null)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 700 }}>
+          Upload Face Photos — {retrainTarget?.name} ({retrainTarget?.registrationNumber})
+        </DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" sx={{ color: '#64748b', mb: 2 }}>
+            Select 1 to 5 clear JPEG/PNG photos of this student to train/update their AI face embedding.
+          </Typography>
+          <Button variant="contained" component="label" startIcon={<UploadIcon />} size="small">
+            Select Photos
+            <input
+              type="file"
+              hidden
+              multiple
+              accept="image/jpeg,image/png,image/webp"
+              onChange={(e) => {
+                const files = Array.from(e.target.files || []);
+                setRetrainPhotos(files);
+                setRetrainPreviews(files.map((f) => URL.createObjectURL(f)));
+              }}
+            />
+          </Button>
+          {retrainPreviews.length > 0 && (
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 2 }}>
+              {retrainPreviews.map((src, idx) => (
+                <Box
+                  key={idx}
+                  component="img"
+                  src={src}
+                  alt="preview"
+                  sx={{
+                    width: 64,
+                    height: 64,
+                    objectFit: 'cover',
+                    borderRadius: 2,
+                    border: '2px solid #0284c7',
+                  }}
+                />
+              ))}
+            </Box>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setRetrainTarget(null)} disabled={loading}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            onClick={handleRetrainSubmit}
+            disabled={loading || retrainPhotos.length === 0}
+          >
+            {loading ? <CircularProgress size={20} sx={{ color: '#fff' }} /> : 'Train Face Model'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }

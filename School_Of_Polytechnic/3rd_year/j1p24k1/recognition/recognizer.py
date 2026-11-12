@@ -1,173 +1,144 @@
 """
 Face Recognizer
 ================
-Loads pre-computed student embeddings and identifies faces
-by comparing against stored embeddings using cosine similarity.
+Thread-safe in-memory embedding store supporting:
+- Local .npy files (including read-only bundled embeddings in AWS Lambda)
+- Remote/database embedding vector sync (Firestore / LocalStore) with TTL refresh
+- Cosine similarity matching
 """
 
-import os
 import logging
-import numpy as np
+import threading
+import time
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
 
 class FaceRecognizer:
-    """
-    Identifies detected faces by comparing embeddings against
-    the stored student embedding database.
-
-    Uses cosine similarity for comparison.
-    """
+    """Identifies detected faces using cosine similarity against stored 512-d embeddings."""
 
     def __init__(
         self,
         embeddings_dir: str,
         similarity_threshold: float = 0.5,
+        bundled_embeddings_dir: Optional[str] = None,
     ):
-        """
-        Initialize the face recognizer.
-
-        Args:
-            embeddings_dir: Path to directory containing .npy embedding files.
-            similarity_threshold: Minimum cosine similarity to consider a match.
-                                  Higher = stricter. Recommended: 0.4-0.6
-        """
         self.embeddings_dir = Path(embeddings_dir)
+        self.bundled_embeddings_dir = Path(bundled_embeddings_dir) if bundled_embeddings_dir else None
         self.similarity_threshold = similarity_threshold
 
-        # In-memory database: reg_number -> embedding vector
+        self._lock = threading.RLock()
         self._embeddings_db: Dict[str, np.ndarray] = {}
         self._loaded = False
+        self._last_sync_ts: float = 0.0
 
     def load_embeddings(self) -> int:
+        """Load all .npy embedding files from bundled & writable directories."""
+        with self._lock:
+            self._embeddings_db.clear()
+            dirs_to_scan: List[Path] = []
+            if self.bundled_embeddings_dir and self.bundled_embeddings_dir.exists():
+                dirs_to_scan.append(self.bundled_embeddings_dir)
+            if self.embeddings_dir.exists() and self.embeddings_dir != self.bundled_embeddings_dir:
+                dirs_to_scan.append(self.embeddings_dir)
+
+            for d in dirs_to_scan:
+                for npy_file in d.glob("*.npy"):
+                    try:
+                        reg_number = npy_file.stem
+                        embedding = np.load(str(npy_file)).astype(np.float32)
+                        norm = np.linalg.norm(embedding)
+                        if norm > 0:
+                            self._embeddings_db[reg_number] = embedding / norm
+                    except Exception as exc:
+                        logger.error(f"Failed to load embedding {npy_file.name}: {exc}")
+
+            self._loaded = True
+            self._last_sync_ts = time.monotonic()
+            logger.info(f"Loaded {len(self._embeddings_db)} embeddings from disk")
+            return len(self._embeddings_db)
+
+    def sync_from_vectors(self, vectors: Dict[str, List[float]], replace_missing: bool = False) -> int:
         """
-        Load all .npy embedding files into memory.
-
-        Returns:
-            Number of embeddings loaded.
+        Merge or sync 512-d float vectors fetched from shared DB (Firestore/S3)
+        into the in-memory recognizer cache.
         """
-        self._embeddings_db.clear()
+        with self._lock:
+            if replace_missing:
+                self._embeddings_db.clear()
+            for reg_number, vec in vectors.items():
+                try:
+                    arr = np.asarray(vec, dtype=np.float32)
+                    norm = np.linalg.norm(arr)
+                    if norm > 0:
+                        self._embeddings_db[reg_number] = arr / norm
+                except Exception as exc:
+                    logger.warning(f"Invalid embedding vector for {reg_number}: {exc}")
+            self._loaded = True
+            self._last_sync_ts = time.monotonic()
+            return len(self._embeddings_db)
 
-        if not self.embeddings_dir.exists():
-            logger.warning(f"Embeddings directory not found: {self.embeddings_dir}")
-            return 0
+    def set_embedding(self, reg_number: str, embedding: np.ndarray) -> None:
+        with self._lock:
+            arr = np.asarray(embedding, dtype=np.float32)
+            norm = np.linalg.norm(arr)
+            if norm > 0:
+                self._embeddings_db[reg_number] = arr / norm
+            self._loaded = True
 
-        npy_files = list(self.embeddings_dir.glob("*.npy"))
-        logger.info(f"Loading {len(npy_files)} embedding files...")
+    def remove_embedding(self, reg_number: str) -> None:
+        with self._lock:
+            self._embeddings_db.pop(reg_number, None)
 
-        for npy_file in npy_files:
-            try:
-                reg_number = npy_file.stem  # e.g., "23CE001"
-                embedding = np.load(str(npy_file))
-                self._embeddings_db[reg_number] = embedding
-            except Exception as e:
-                logger.error(f"Failed to load embedding {npy_file.name}: {e}")
-
-        self._loaded = True
-        logger.info(f"Loaded {len(self._embeddings_db)} student embeddings")
-        return len(self._embeddings_db)
+    def needs_sync(self, ttl_seconds: int = 30) -> bool:
+        with self._lock:
+            if not self._loaded:
+                return True
+            return (time.monotonic() - self._last_sync_ts) >= ttl_seconds
 
     def reload_embeddings(self) -> int:
-        """Force reload all embeddings from disk."""
-        logger.info("Reloading embeddings...")
         return self.load_embeddings()
 
     @property
     def is_loaded(self) -> bool:
-        """Check if embeddings have been loaded."""
         return self._loaded
 
     @property
     def student_count(self) -> int:
-        """Get the number of registered students."""
-        return len(self._embeddings_db)
+        with self._lock:
+            return len(self._embeddings_db)
 
     @property
     def registered_students(self) -> list:
-        """Get list of registered student registration numbers."""
-        return sorted(self._embeddings_db.keys())
+        with self._lock:
+            return sorted(self._embeddings_db.keys())
 
-    def _cosine_similarity(
-        self, embedding1: np.ndarray, embedding2: np.ndarray
-    ) -> float:
-        """
-        Compute cosine similarity between two embedding vectors.
-
-        Args:
-            embedding1: First embedding vector.
-            embedding2: Second embedding vector.
-
-        Returns:
-            Cosine similarity score in range [-1, 1].
-        """
-        dot_product = np.dot(embedding1, embedding2)
-        norm1 = np.linalg.norm(embedding1)
-        norm2 = np.linalg.norm(embedding2)
-
-        if norm1 == 0 or norm2 == 0:
+    def _cosine_similarity(self, embedding1: np.ndarray, embedding2: np.ndarray) -> float:
+        dot_product = float(np.dot(embedding1, embedding2))
+        norm1 = float(np.linalg.norm(embedding1))
+        norm2 = float(np.linalg.norm(embedding2))
+        if norm1 == 0.0 or norm2 == 0.0:
             return 0.0
+        return dot_product / (norm1 * norm2)
 
-        return float(dot_product / (norm1 * norm2))
+    def identify(self, embedding: np.ndarray) -> Tuple[str, float]:
+        """Identify a face embedding against stored embeddings."""
+        with self._lock:
+            if not self._embeddings_db:
+                return "UNKNOWN", 0.0
 
-    def identify(
-        self, embedding: np.ndarray
-    ) -> Tuple[str, float]:
-        """
-        Identify a face by comparing its embedding against stored embeddings.
+            best_match = "UNKNOWN"
+            best_score = 0.0
+            for reg_number, stored_embedding in self._embeddings_db.items():
+                similarity = self._cosine_similarity(embedding, stored_embedding)
+                if similarity > best_score:
+                    best_score = similarity
+                    best_match = reg_number
 
-        Args:
-            embedding: 512-d face embedding vector to identify.
-
-        Returns:
-            Tuple of (registration_number, similarity_score).
-            Returns ("UNKNOWN", 0.0) if no match exceeds threshold.
-        """
-        if not self._embeddings_db:
-            return "UNKNOWN", 0.0
-
-        best_match = "UNKNOWN"
-        best_score = 0.0
-
-        for reg_number, stored_embedding in self._embeddings_db.items():
-            similarity = self._cosine_similarity(embedding, stored_embedding)
-
-            if similarity > best_score:
-                best_score = similarity
-                best_match = reg_number
-
-        # Check if best match exceeds threshold
         if best_score >= self.similarity_threshold:
-            logger.debug(
-                f"Identified: {best_match} (similarity: {best_score:.4f})"
-            )
             return best_match, best_score
-        else:
-            logger.debug(
-                f"No match found. Best: {best_match} ({best_score:.4f}) "
-                f"< threshold ({self.similarity_threshold})"
-            )
-            return "UNKNOWN", best_score
-
-    def identify_multiple(
-        self, embedding: np.ndarray, top_k: int = 3
-    ) -> list:
-        """
-        Get top-k matches for an embedding.
-
-        Args:
-            embedding: Face embedding to compare.
-            top_k: Number of top matches to return.
-
-        Returns:
-            List of (reg_number, similarity) tuples, sorted by similarity desc.
-        """
-        scores = []
-        for reg_number, stored_embedding in self._embeddings_db.items():
-            similarity = self._cosine_similarity(embedding, stored_embedding)
-            scores.append((reg_number, similarity))
-
-        scores.sort(key=lambda x: x[1], reverse=True)
-        return scores[:top_k]
+        return "UNKNOWN", best_score

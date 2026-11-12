@@ -1,116 +1,75 @@
 """
 Subject Service
 ================
-CRUD operations for the 'subjects' Firestore collection.
+CRUD operations for subjects backed by the unified DataRepository.
 """
 
 import logging
 from typing import Dict, List, Optional
 
-from backend.firebase.firebase_init import get_firestore
+from backend.services.repository import repo
+from backend.utils.security import validate_subject_id
 
 logger = logging.getLogger(__name__)
 
 
 class SubjectService:
-    """Handles subject data operations in Firestore."""
-
-    COLLECTION = "subjects"
+    """Handles subject data operations uniformly across Firestore or LocalStore."""
 
     @staticmethod
     def get_all(teacher_id: Optional[str] = None) -> List[Dict]:
-        """
-        Get all subjects, optionally filtered by teacher.
-
-        Args:
-            teacher_id: Optional teacher ID to filter by.
-
-        Returns:
-            List of subject dictionaries.
-        """
-        try:
-            db = get_firestore()
-            query = db.collection(SubjectService.COLLECTION)
-
-            if teacher_id:
-                query = query.where("teacherId", "==", teacher_id)
-
-            docs = query.stream()
-            subjects = []
-
-            for doc in docs:
-                data = doc.to_dict()
-                data["subjectId"] = doc.id
-                subjects.append(data)
-
-            logger.info(f"Retrieved {len(subjects)} subjects")
-            return subjects
-
-        except Exception as e:
-            logger.warning(f"Firestore unavailable for get_all subjects ({e}). Using local_store.")
-            from backend.services.local_store import local_store
-            return local_store.get_all_subjects(teacher_id)
+        return repo.get_all_subjects(teacher_id=teacher_id)
 
     @staticmethod
     def get_by_id(subject_id: str) -> Optional[Dict]:
-        """
-        Get a single subject by ID.
-
-        Args:
-            subject_id: Subject document ID.
-
-        Returns:
-            Subject dict or None if not found.
-        """
-        try:
-            db = get_firestore()
-            doc = db.collection(SubjectService.COLLECTION).document(subject_id).get()
-
-            if doc.exists:
-                data = doc.to_dict()
-                data["subjectId"] = doc.id
-                return data
-
-            return None
-
-        except Exception as e:
-            logger.warning(f"Firestore unavailable for subject {subject_id} ({e}). Using local_store.")
-            from backend.services.local_store import local_store
-            return local_store.get_subject(subject_id)
+        sid = validate_subject_id(subject_id)
+        return repo.get_subject(sid)
 
     @staticmethod
     def create(subject_data: Dict) -> Dict:
-        """
-        Create a new subject document.
+        sid = validate_subject_id(subject_data.get("subjectId", ""))
+        if repo.get_subject(sid):
+            raise ValueError(f"Subject {sid} already exists")
 
-        Args:
-            subject_data: Subject data with 'subjectId', 'subjectName', 'teacherId'.
+        teacher_id = str(subject_data.get("teacherId", "")).strip()
+        if not teacher_id:
+            raise ValueError("teacherId is required")
 
-        Returns:
-            Created subject data.
-        """
-        try:
-            db = get_firestore()
-            subject_id = subject_data["subjectId"]
+        # Validate professor exists (unless admin assigns custom ID)
+        if not repo.get_professor(teacher_id):
+            raise ValueError(f"Professor with ID '{teacher_id}' does not exist")
 
-            # Check for duplicates
-            existing = db.collection(SubjectService.COLLECTION).document(
-                subject_id
-            ).get()
-            if existing.exists:
-                raise ValueError(f"Subject {subject_id} already exists")
+        return repo.upsert_subject({
+            "subjectId": sid,
+            "subjectName": str(subject_data.get("subjectName", "")).strip(),
+            "teacherId": teacher_id,
+            "code": sid,
+        })
 
-            doc_data = {
-                "subjectName": subject_data.get("subjectName", ""),
-                "teacherId": subject_data.get("teacherId", ""),
-            }
+    @staticmethod
+    def update(subject_id: str, update_data: Dict) -> Dict:
+        sid = validate_subject_id(subject_id)
+        existing = repo.get_subject(sid)
+        if not existing:
+            raise ValueError(f"Subject {sid} not found")
 
-            db.collection(SubjectService.COLLECTION).document(subject_id).set(doc_data)
-            logger.info(f"Created subject: {subject_id}")
+        teacher_id = update_data.get("teacherId")
+        if teacher_id is not None:
+            teacher_id = str(teacher_id).strip()
+            if not repo.get_professor(teacher_id):
+                raise ValueError(f"Professor with ID '{teacher_id}' does not exist")
 
-            doc_data["subjectId"] = subject_id
-            return doc_data
+        merged = {
+            "subjectId": sid,
+            "subjectName": update_data.get("subjectName") or existing["subjectName"],
+            "teacherId": teacher_id if teacher_id is not None else existing["teacherId"],
+            "code": sid,
+        }
+        return repo.upsert_subject(merged)
 
-        except Exception as e:
-            logger.error(f"Error creating subject: {e}")
-            raise
+    @staticmethod
+    def delete(subject_id: str) -> bool:
+        sid = validate_subject_id(subject_id)
+        if not repo.delete_subject(sid):
+            raise ValueError(f"Subject {sid} not found")
+        return True

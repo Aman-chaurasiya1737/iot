@@ -26,18 +26,19 @@ import { useNavigate } from 'react-router-dom';
 import { loginDynamic } from '../services/authService';
 import { useAuth } from '../hooks/useAuth';
 
+const SHOW_DEMO_QUICK_FILL = import.meta.env.VITE_ENABLE_DEMO_QUICK_FILL === 'true';
+
 export default function LoginPage() {
   const { user, role } = useAuth();
   const navigate = useNavigate();
 
-  const [id, setId] = useState(() => localStorage.getItem('smartattend_saved_id') || '12401883');
-  const [password, setPassword] = useState('admin');
+  const [id, setId] = useState(() => localStorage.getItem('smartattend_saved_id') || '');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  // If already logged in, redirect automatically to their dashboard
   useEffect(() => {
     if (user && role) {
       if (role === 'admin') navigate('/admin');
@@ -60,7 +61,6 @@ export default function LoginPage() {
         localStorage.removeItem('smartattend_saved_id');
       }
 
-      // Route dynamically based on user role
       if (loggedUser.role === 'admin') {
         navigate('/admin');
       } else if (loggedUser.role === 'teacher') {
@@ -69,16 +69,10 @@ export default function LoginPage() {
         navigate('/student');
       }
     } catch (err) {
-      console.error('Login error:', err);
       setError(err.message || 'Login failed. Please check your credentials.');
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleQuickFill = (presetId) => {
-    setId(presetId);
-    setPassword('admin');
   };
 
   return (
@@ -102,15 +96,7 @@ export default function LoginPage() {
           boxShadow: '0 8px 30px rgba(2, 132, 199, 0.08)',
         }}
       >
-        {/* Header Branding */}
-        <Box
-          sx={{
-            textAlign: 'center',
-            pt: 4,
-            pb: 2,
-            px: 3,
-          }}
-        >
+        <Box sx={{ textAlign: 'center', pt: 4, pb: 2, px: 3 }}>
           <Box
             sx={{
               display: 'inline-flex',
@@ -144,17 +130,12 @@ export default function LoginPage() {
             <Alert
               severity="error"
               onClose={() => setError('')}
-              sx={{
-                mb: 2.5,
-                borderRadius: 2,
-                fontSize: '0.85rem',
-              }}
+              sx={{ mb: 2.5, borderRadius: 2, fontSize: '0.85rem' }}
             >
               {error}
             </Alert>
           )}
 
-          {/* Unified Dynamic Login Form */}
           <Box component="form" onSubmit={handleLogin}>
             <TextField
               id="id-input"
@@ -164,6 +145,7 @@ export default function LoginPage() {
               value={id}
               onChange={(e) => setId(e.target.value)}
               required
+              autoComplete="username"
               sx={{ mb: 2.5 }}
               InputProps={{
                 startAdornment: (
@@ -182,6 +164,7 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
+              autoComplete="current-password"
               sx={{ mb: 1.5 }}
               InputProps={{
                 startAdornment: (
@@ -195,6 +178,7 @@ export default function LoginPage() {
                       onClick={() => setShowPassword(!showPassword)}
                       edge="end"
                       size="small"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
                       sx={{ color: '#64748b' }}
                     >
                       {showPassword ? <VisibilityOff /> : <Visibility />}
@@ -242,68 +226,39 @@ export default function LoginPage() {
             </Button>
           </Box>
 
-          <Divider sx={{ my: 3, borderColor: '#e2e8f0' }}>
-            <Typography variant="caption" sx={{ color: '#94a3b8', fontWeight: 600 }}>
-              QUICK TEST LOGINS
-            </Typography>
-          </Divider>
+          {SHOW_DEMO_QUICK_FILL && (
+            <>
+              <Divider sx={{ my: 3, borderColor: '#e2e8f0' }}>
+                <Typography variant="caption" sx={{ color: '#94a3b8', fontWeight: 600 }}>
+                  DEV QUICK FILL (ID ONLY)
+                </Typography>
+              </Divider>
 
-          {/* Quick preset chips */}
-          <Box sx={{ display: 'flex', gap: 1, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <Button
-              size="small"
-              variant="outlined"
-              onClick={() => handleQuickFill('12401883')}
-              sx={{
-                fontSize: '0.75rem',
-                borderColor: '#bae6fd',
-                color: '#0284c7',
-                '&:hover': { borderColor: '#0284c7', bgcolor: '#f0f9ff' },
-              }}
-            >
-              Student (12401883)
-            </Button>
-
-            <Button
-              size="small"
-              variant="outlined"
-              onClick={() => handleQuickFill('12345')}
-              sx={{
-                fontSize: '0.75rem',
-                borderColor: '#bae6fd',
-                color: '#0284c7',
-                '&:hover': { borderColor: '#0284c7', bgcolor: '#f0f9ff' },
-              }}
-            >
-              Professor (12345)
-            </Button>
-
-            <Button
-              size="small"
-              variant="outlined"
-              onClick={() => handleQuickFill('admin')}
-              sx={{
-                fontSize: '0.75rem',
-                borderColor: '#bae6fd',
-                color: '#0284c7',
-                '&:hover': { borderColor: '#0284c7', bgcolor: '#f0f9ff' },
-              }}
-            >
-              Admin (admin)
-            </Button>
-          </Box>
+              <Box sx={{ display: 'flex', gap: 1, justifyContent: 'center', flexWrap: 'wrap' }}>
+                <Button size="small" variant="outlined" onClick={() => setId('12401883')}>
+                  Student (12401883)
+                </Button>
+                <Button size="small" variant="outlined" onClick={() => setId('12345')}>
+                  Professor (12345)
+                </Button>
+                <Button size="small" variant="outlined" onClick={() => setId('admin')}>
+                  Admin (admin)
+                </Button>
+              </Box>
+            </>
+          )}
 
           <Typography
             variant="caption"
             sx={{
               display: 'block',
               textAlign: 'center',
-              mt: 2,
+              mt: 2.5,
               color: '#94a3b8',
               fontSize: '0.75rem',
             }}
           >
-            System detects role automatically from ID (7 digits: Student, 5 digits: Professor, admin: Admin)
+            Role is resolved automatically from your verified institutional ID.
           </Typography>
         </CardContent>
       </Card>

@@ -1,19 +1,19 @@
 import { useState, useEffect, useContext, createContext, useCallback } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '../firebase';
+import { fetchCurrentUser } from '../services/authService';
 
 const AuthContext = createContext(null);
 
 /**
- * AuthProvider — wraps app with authentication state (supports local demo mode and Firebase).
+ * AuthProvider — manages verified JWT authentication state.
+ * Validates persisted tokens against GET /api/auth/me on startup.
  */
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
     try {
       const stored = localStorage.getItem('smartattend_user');
-      return stored ? JSON.parse(stored) : null;
-    } catch (e) {
+      const token = localStorage.getItem('smartattend_token');
+      return stored && token ? JSON.parse(stored) : null;
+    } catch {
       return null;
     }
   });
@@ -21,129 +21,81 @@ export function AuthProvider({ children }) {
   const [role, setRole] = useState(() => {
     try {
       const stored = localStorage.getItem('smartattend_user');
-      return stored ? JSON.parse(stored).role : null;
-    } catch (e) {
+      const token = localStorage.getItem('smartattend_token');
+      return stored && token ? JSON.parse(stored).role : null;
+    } catch {
       return null;
     }
   });
 
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => !!localStorage.getItem('smartattend_token'));
 
   const syncLocalAuth = useCallback(() => {
     try {
       const stored = localStorage.getItem('smartattend_user');
-      if (stored) {
+      const token = localStorage.getItem('smartattend_token');
+      if (stored && token) {
         const parsed = JSON.parse(stored);
         setUser(parsed);
-        setRole(parsed.role || 'teacher');
+        setRole(parsed.role || null);
       } else {
         setUser(null);
         setRole(null);
       }
-    } catch (e) {
+    } catch {
       setUser(null);
       setRole(null);
     }
   }, []);
 
   useEffect(() => {
-    // Check local storage on mount
     syncLocalAuth();
-
-    // Listen for local auth updates
     window.addEventListener('smartattend_auth_changed', syncLocalAuth);
 
-    // Also listen to Firebase if active
-    let unsubscribe = () => {};
-    try {
-      unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-        if (firebaseUser) {
-          try {
-            const userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
-            const r = userDoc.exists() ? (userDoc.data().role || 'student') : 'student';
-            const userObj = {
-              uid: firebaseUser.uid,
-              email: firebaseUser.email,
-              name: firebaseUser.displayName || firebaseUser.email?.split('@')[0],
-              role: r,
-            };
-            setUser(userObj);
-            setRole(r);
-            localStorage.setItem('smartattend_user', JSON.stringify(userObj));
-          } catch (err) {
-            console.warn('Firebase user doc fetch fallback:', err);
-          }
-        }
-      });
-    } catch (e) {
-      // Firebase not active
+    const token = localStorage.getItem('smartattend_token');
+    if (token) {
+      setLoading(true);
+      fetchCurrentUser()
+        .then((freshProfile) => {
+          const merged = {
+            ...freshProfile,
+            token,
+          };
+          localStorage.setItem('smartattend_user', JSON.stringify(merged));
+          setUser(merged);
+          setRole(merged.role || null);
+        })
+        .catch(() => {
+          localStorage.removeItem('smartattend_token');
+          localStorage.removeItem('smartattend_user');
+          setUser(null);
+          setRole(null);
+        })
+        .finally(() => {
+          setLoading(false);
+        });
+    } else {
+      setLoading(false);
     }
 
     return () => {
       window.removeEventListener('smartattend_auth_changed', syncLocalAuth);
-      unsubscribe();
     };
   }, [syncLocalAuth]);
-
-  /**
-   * Switch between Teacher and Student roles on the fly.
-   */
-  const switchRole = useCallback((newRole) => {
-    const regNumber = user?.registrationNumber || '12401883';
-    const isTeacher = newRole === 'teacher';
-    const token = isTeacher ? 'demo-teacher-token' : `demo-student-${regNumber}`;
-
-    const studentMap = {
-      '12407347': 'Aman Chaurasiya',
-      '12401883': 'Chandni Singh',
-      '12406752': 'Suhaan Mittal',
-    };
-
-    const newUser = isTeacher
-      ? {
-          uid: '12345',
-          registrationNumber: '12345',
-          email: '12345@faculty.school.com',
-          name: 'Ritesh Pawar',
-          role: 'teacher',
-          token,
-        }
-      : {
-          uid: `student_${regNumber}`,
-          registrationNumber: regNumber,
-          email: `${regNumber}@school.com`,
-          name: studentMap[regNumber] || user?.name || `Student ${regNumber}`,
-          role: 'student',
-          token,
-        };
-
-    localStorage.setItem('smartattend_token', token);
-    localStorage.setItem('smartattend_user', JSON.stringify(newUser));
-    setUser(newUser);
-    setRole(newRole);
-    window.dispatchEvent(new Event('smartattend_auth_changed'));
-  }, [user]);
 
   const value = {
     user,
     role,
     loading,
+    isAdmin: role === 'admin',
     isTeacher: role === 'teacher',
     isStudent: role === 'student',
     isAuthenticated: !!user,
-    switchRole,
   };
 
-  return (
-    <AuthContext.Provider value={value}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-/**
- * Hook to access auth state.
- */
 export function useAuth() {
   const context = useContext(AuthContext);
   if (!context) {

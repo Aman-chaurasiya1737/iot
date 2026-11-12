@@ -1,52 +1,62 @@
 import axios from 'axios';
 import { auth } from '../firebase';
 
-// Determine API base URL dynamically:
-// - On localhost: use Vite dev proxy (/api)
-// - On LAN (e.g., 192.168.x.x): hit backend directly at port 8000
-const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_BASE_URL = isLocalhost
-  ? '/api'
-  : `http://${window.location.hostname}:8000/api`;
+// Configure API base URL from environment (Vercel -> AWS API Gateway, local -> Vite /api proxy)
+const rawBaseUrl = import.meta.env.VITE_API_BASE_URL;
+export const API_BASE_URL = (rawBaseUrl && rawBaseUrl.trim() ? rawBaseUrl.trim() : '/api').replace(/\/+$/, '');
 
-// Axios instance with base URL and auth interceptor
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 30000,
+  timeout: 45000, // Accommodates AWS Lambda cold start on AI endpoints
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Attach ID token to every request (supports local demo mode and Firebase)
+// Attach signed JWT (or Firebase ID token) to every outgoing request
 api.interceptors.request.use(
   async (config) => {
     let token = localStorage.getItem('smartattend_token');
     if (!token) {
       try {
-        const user = auth.currentUser;
-        if (user) {
-          token = await user.getIdToken();
+        const currentUser = auth.currentUser;
+        if (currentUser) {
+          token = await currentUser.getIdToken();
         }
-      } catch (e) {
-        // Firebase not ready
+      } catch {
+        // Firebase client auth not active
       }
     }
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    if (config.data instanceof FormData) {
+      if (typeof config.headers?.delete === 'function') {
+        config.headers.delete('Content-Type');
+      } else if (config.headers) {
+        delete config.headers['Content-Type'];
+      }
     }
     return config;
   },
   (error) => Promise.reject(error)
 );
 
-// Response interceptor for error handling
+// Handle expired/invalid tokens without breaking login error display
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      // Token expired — redirect to login
-      window.location.href = '/login';
+    const status = error.response?.status;
+    const reqUrl = error.config?.url || '';
+    const isAuthAttempt = reqUrl.includes('/auth/login');
+
+    if (status === 401 && !isAuthAttempt) {
+      localStorage.removeItem('smartattend_token');
+      localStorage.removeItem('smartattend_user');
+      window.dispatchEvent(new Event('smartattend_auth_changed'));
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
     }
     return Promise.reject(error);
   }

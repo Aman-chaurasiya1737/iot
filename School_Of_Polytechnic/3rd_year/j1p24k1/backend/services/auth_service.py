@@ -1,215 +1,263 @@
 """
-Authentication Service
-=======================
-Verifies tokens and resolves user roles from Firestore or LocalStore.
-Supports dynamic multi-role login (admin, professor, student).
+Authentication & Authorization Service
+======================================
+Provides:
+- Signed HS256 JWT generation and verification
+- Firebase ID token verification (when Firebase is configured)
+- Strict bcrypt credential verification with brute-force lockout protection
+- Role-based access control (RBAC) dependencies for FastAPI routes & WebSockets
 """
 
 import logging
-from typing import Optional, Dict
-from fastapi import HTTPException, Depends, Request
-from firebase_admin import auth as firebase_auth
+from typing import Dict
 
-from backend.firebase.firebase_init import get_firestore, get_auth
-from backend.services.local_store import local_store
+import jwt
+from fastapi import Depends, HTTPException, Request
+
+from backend.firebase.firebase_init import get_auth, is_firebase_initialized
+from backend.services.repository import repo
+from backend.utils.security import (
+    ADMIN_ID_PATTERN,
+    STUDENT_ID_PATTERN,
+    TEACHER_ID_PATTERN,
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    login_tracker,
+    sanitize_user_dict,
+    validate_password_strength,
+    verify_password,
+)
 
 logger = logging.getLogger(__name__)
 
 
-async def verify_firebase_token(request: Request) -> Dict:
+async def verify_token_string(token: str) -> Dict:
     """
-    FastAPI dependency that verifies token from Authorization header
-    and returns decoded user info with role.
+    Verify a raw Bearer token (application JWT or Firebase ID token)
+    and return the authoritative sanitized user context.
     """
-    auth_header = request.headers.get("Authorization")
+    cleaned = (token or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=401, detail="Authentication token is missing.")
 
+    # Explicitly reject legacy unsigned demo/local tokens
+    if cleaned.startswith("demo-") or cleaned.startswith("local-"):
+        raise HTTPException(
+            status_code=401,
+            detail="Unsigned legacy tokens are rejected. Please sign in again.",
+        )
+
+    # 1. Verify application HS256 JWT
+    try:
+        payload = decode_access_token(cleaned)
+        uid = str(payload.get("uid") or payload.get("sub") or "")
+        role = str(payload.get("role") or "student")
+
+        # Confirm user still exists and is active in authoritative store
+        stored = repo.get_user_by_uid(uid, role_hint=role)
+        if stored is None:
+            raise HTTPException(status_code=401, detail="User account no longer exists.")
+        if stored.get("isActive", True) is False:
+            raise HTTPException(status_code=403, detail="User account has been deactivated.")
+
+        return {
+            "uid": stored.get("uid", uid),
+            "email": stored.get("email", payload.get("email", "")),
+            "name": stored.get("name", payload.get("name", "")),
+            "role": stored.get("role", role),
+            "registrationNumber": stored.get(
+                "registrationNumber", payload.get("registrationNumber")
+            ),
+            "department": stored.get("department"),
+            "branch": stored.get("branch"),
+            "semester": stored.get("semester"),
+        }
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
+    except HTTPException:
+        raise
+    except jwt.PyJWTError:
+        pass
+
+    # 2. Fallback to Firebase ID Token verification when Firebase is initialized
+    if is_firebase_initialized():
+        try:
+            firebase_auth = get_auth()
+            decoded = firebase_auth.verify_id_token(cleaned, check_revoked=True)
+            uid = decoded["uid"]
+            email = decoded.get("email", "")
+
+            stored = repo.get_user_by_uid(uid)
+            if stored:
+                if stored.get("isActive", True) is False:
+                    raise HTTPException(status_code=403, detail="User account has been deactivated.")
+                return {
+                    "uid": stored.get("uid", uid),
+                    "email": stored.get("email", email),
+                    "name": stored.get("name", email.split("@")[0]),
+                    "role": stored.get("role", "student"),
+                    "registrationNumber": stored.get("registrationNumber"),
+                    "department": stored.get("department"),
+                    "branch": stored.get("branch"),
+                    "semester": stored.get("semester"),
+                }
+
+            raise HTTPException(
+                status_code=403,
+                detail="Account is not provisioned in the system directory.",
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning(f"Firebase token verification failed: {exc}")
+
+    raise HTTPException(status_code=401, detail="Invalid or expired authentication token.")
+
+
+async def verify_firebase_token(request: Request) -> Dict:
+    """FastAPI dependency extracting and verifying Bearer token from Authorization header."""
+    auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
         raise HTTPException(
             status_code=401,
             detail="Missing or invalid Authorization header. Expected: Bearer <token>",
         )
-
-    token = auth_header.split("Bearer ")[1].strip()
-
-    # Support local/demo tokens
-    if token.startswith("demo-") or token.startswith("local-"):
-        parts = token.split("-")
-        if "admin" in token:
-            return {
-                "uid": "admin",
-                "email": "admin@school.com",
-                "name": "System Administrator",
-                "role": "admin",
-            }
-        elif "teacher" in token or "prof" in token:
-            prof_id = parts[-1] if len(parts) > 2 else "12345"
-            prof = local_store.get_professor(prof_id)
-            name = prof.get("name", f"Prof. {prof_id}") if prof else f"Prof. {prof_id}"
-            return {
-                "uid": prof_id,
-                "email": f"{prof_id}@faculty.school.com",
-                "name": name,
-                "role": "teacher",
-            }
-        else:
-            reg_no = parts[-1] if len(parts) > 2 else "12401883"
-            student = local_store.get_student(reg_no)
-            name = student.get("name", f"Student {reg_no}") if student else f"Student {reg_no}"
-            return {
-                "uid": f"student_{reg_no}",
-                "registrationNumber": reg_no,
-                "email": f"{reg_no}@school.com",
-                "name": name,
-                "role": "student",
-            }
-
-    try:
-        # Verify the Firebase ID token
-        decoded_token = get_auth().verify_id_token(token)
-        uid = decoded_token["uid"]
-        email = decoded_token.get("email", "")
-
-        # Fetch user role from Firestore 'users' collection
-        db = get_firestore()
-        user_doc = db.collection("users").document(uid).get()
-
-        if user_doc.exists:
-            user_data = user_doc.to_dict()
-            role = user_data.get("role", "student")
-            name = user_data.get("name", email.split("@")[0])
-        else:
-            role = "student"
-            name = email.split("@")[0]
-
-        return {
-            "uid": uid,
-            "email": email,
-            "name": name,
-            "role": role,
-        }
-
-    except firebase_auth.InvalidIdTokenError:
-        raise HTTPException(status_code=401, detail="Invalid Firebase ID token")
-    except firebase_auth.ExpiredIdTokenError:
-        raise HTTPException(status_code=401, detail="Firebase ID token has expired")
-    except Exception as e:
-        logger.error(f"Token verification failed: {e}")
-        raise HTTPException(status_code=401, detail=f"Authentication failed: {str(e)}")
+    token = auth_header[7:].strip()
+    return await verify_token_string(token)
 
 
-def require_role(required_role: str):
-    """Factory for a FastAPI dependency that enforces a specific role or admin."""
+get_current_user = verify_firebase_token
+
+
+def require_role(*allowed_roles: str):
+    """
+    FastAPI dependency factory enforcing RBAC.
+    - require_role("admin") strictly allows only 'admin'.
+    - require_role("teacher") allows 'teacher' or 'admin'.
+    - require_role("student", "teacher") allows listed roles or 'admin'.
+    """
+    allowed = set(allowed_roles)
+    if allowed != {"admin"}:
+        allowed.add("admin")
+
     async def role_checker(user: Dict = Depends(verify_firebase_token)) -> Dict:
-        # Admin can access teacher/student endpoints as well
-        if user["role"] == "admin" or user["role"] == required_role:
+        if user.get("role") in allowed:
             return user
         raise HTTPException(
             status_code=403,
-            detail=f"Access denied. Required role: {required_role}, your role: {user['role']}",
+            detail=f"Access denied. Required role: {', '.join(sorted(allowed_roles))}.",
         )
 
     return role_checker
 
 
-async def authenticate_dynamic(user_id: str, password: str) -> Dict:
+async def authenticate_dynamic(
+    user_id: str,
+    password: str,
+    client_ip: str = "unknown",
+) -> Dict:
     """
-    Authenticate user dynamically by ID and password.
-    Validates rules:
-    - admin: admin
-    - professor: 5-digit registrationNumber
-    - student: 7-digit registrationNumber
+    Authenticate user dynamically by ID and bcrypt-verified password.
+    Enforces brute-force lockout and issues a signed HS256 JWT.
     """
-    cleaned_id = user_id.strip()
-    cleaned_pwd = password.strip()
+    cleaned_id = (user_id or "").strip()
+    cleaned_pwd = (password or "").strip()
 
     if not cleaned_id:
-        raise HTTPException(status_code=400, detail="Registration Number / ID is required")
+        raise HTTPException(status_code=400, detail="Registration Number / ID is required.")
     if not cleaned_pwd:
-        raise HTTPException(status_code=400, detail="Password is required")
+        raise HTTPException(status_code=400, detail="Password is required.")
 
-    # Check via LocalStore
-    user = local_store.verify_credentials(cleaned_id, cleaned_pwd)
+    # Enforce strict ID format before querying
+    is_valid_id = (
+        (cleaned_id.lower() == "admin" and ADMIN_ID_PATTERN.match(cleaned_id))
+        or bool(TEACHER_ID_PATTERN.match(cleaned_id))
+        or bool(STUDENT_ID_PATTERN.match(cleaned_id))
+    )
+    if not is_valid_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid ID format. Student ID must be 7-8 characters, Professor ID must be 5 characters.",
+        )
+
+    locked, retry_after = login_tracker.is_locked(cleaned_id, client_ip)
+    if locked:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed login attempts. Try again in {retry_after} seconds.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    user = repo.verify_credentials(cleaned_id, cleaned_pwd)
     if not user:
-        # Check if ID length was invalid
-        if cleaned_id.lower() != "admin" and len(cleaned_id) not in (5, 7):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid ID format. Student ID must be 7 digits, Professor ID must be 5 digits (got {len(cleaned_id)} digits).",
-            )
+        login_tracker.record_failure(cleaned_id, client_ip)
         raise HTTPException(status_code=401, detail="Invalid ID or Password.")
 
-    role = user["role"]
-    token = f"local-{role}-{cleaned_id}"
+    login_tracker.record_success(cleaned_id, client_ip)
+    token, expires_in = create_access_token(user)
+    sanitized = sanitize_user_dict(user) or {}
+
     return {
-        "uid": user.get("uid", cleaned_id),
-        "email": user.get("email", f"{cleaned_id}@school.com"),
-        "name": user.get("name", cleaned_id),
-        "role": role,
+        "uid": sanitized.get("uid", cleaned_id),
+        "email": sanitized.get("email", ""),
+        "name": sanitized.get("name", cleaned_id),
+        "role": sanitized["role"],
         "token": token,
-        "registrationNumber": user.get("registrationNumber", cleaned_id),
+        "expiresIn": expires_in,
+        "registrationNumber": sanitized.get("registrationNumber", cleaned_id),
+        "department": sanitized.get("department"),
+        "branch": sanitized.get("branch"),
+        "semester": sanitized.get("semester"),
     }
 
 
 async def login_with_token(id_token: str) -> Dict:
-    """Verify legacy or Firebase token."""
-    if id_token.startswith("demo-") or id_token.startswith("local-"):
-        parts = id_token.split("-")
-        if "admin" in id_token:
-            return {
-                "uid": "admin",
-                "email": "admin@school.com",
-                "name": "System Administrator",
-                "role": "admin",
-                "token": id_token,
-            }
-        elif "teacher" in id_token:
-            prof_id = parts[-1] if len(parts) > 2 else "12345"
-            prof = local_store.get_professor(prof_id)
-            prof_name = prof.get("name", f"Prof. {prof_id}") if prof else f"Prof. {prof_id}"
-            return {
-                "uid": prof_id,
-                "email": f"{prof_id}@faculty.school.com",
-                "name": prof_name,
-                "role": "teacher",
-                "token": id_token,
-            }
-        else:
-            reg_no = parts[-1] if len(parts) > 2 else "12401883"
-            student = local_store.get_student(reg_no)
-            name = student.get("name", f"Student {reg_no}") if student else f"Student {reg_no}"
-            return {
-                "uid": f"student_{reg_no}",
-                "registrationNumber": reg_no,
-                "email": f"{reg_no}@school.com",
-                "name": name,
-                "role": "student",
-                "token": id_token,
-            }
+    """Exchange a valid Firebase ID token for a backend-signed JWT session."""
+    if not is_firebase_initialized():
+        raise HTTPException(
+            status_code=503,
+            detail="Firebase Auth is not configured on this server.",
+        )
 
-    try:
-        decoded_token = get_auth().verify_id_token(id_token)
-        uid = decoded_token["uid"]
-        email = decoded_token.get("email", "")
+    user = await verify_token_string(id_token)
+    token, expires_in = create_access_token(user)
+    return {
+        "uid": user["uid"],
+        "email": user.get("email", ""),
+        "name": user.get("name", ""),
+        "role": user["role"],
+        "token": token,
+        "expiresIn": expires_in,
+        "registrationNumber": user.get("registrationNumber"),
+        "department": user.get("department"),
+        "branch": user.get("branch"),
+        "semester": user.get("semester"),
+    }
 
-        db = get_firestore()
-        user_doc = db.collection("users").document(uid).get()
 
-        if user_doc.exists:
-            user_data = user_doc.to_dict()
-            role = user_data.get("role", "student")
-            name = user_data.get("name", "")
-        else:
-            role = "student"
-            name = email.split("@")[0]
+async def change_user_password(
+    current_user: Dict,
+    current_password: str,
+    new_password: str,
+) -> None:
+    """Verify current password and update bcrypt hash for the authenticated user."""
+    lookup_id = current_user.get("registrationNumber") or current_user["uid"]
+    auth_record = repo.get_user_for_auth(lookup_id)
+    if not auth_record:
+        raise HTTPException(status_code=404, detail="User account not found.")
 
-        return {
-            "uid": uid,
-            "email": email,
-            "name": name,
-            "role": role,
-            "token": id_token,
-        }
+    if not verify_password(current_password.strip(), auth_record.get("passwordHash", "")):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
 
-    except Exception as e:
-        logger.error(f"Login verification failed: {e}")
-        raise HTTPException(status_code=401, detail=f"Login failed: {str(e)}")
+    validated_new = validate_password_strength(new_password)
+    if verify_password(validated_new, auth_record.get("passwordHash", "")):
+        raise HTTPException(status_code=400, detail="New password must differ from current password.")
+
+    new_hash = hash_password(validated_new)
+    repo.update_user_password(
+        uid=current_user["uid"],
+        reg_no=current_user.get("registrationNumber"),
+        role=current_user["role"],
+        new_password_hash=new_hash,
+    )

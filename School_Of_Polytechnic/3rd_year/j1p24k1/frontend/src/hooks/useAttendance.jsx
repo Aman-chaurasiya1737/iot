@@ -1,116 +1,121 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { recognizeFrame } from '../services/attendanceService';
 
-/**
- * Hook to manage WebSocket connection and browser camera streaming for live attendance.
- *
- * In browser camera mode (default/cloud):
- *   - Opens the user's USB webcam via getUserMedia()
- *   - Captures frames from a canvas at ~10fps
- *   - Sends binary JPEG frames to the backend over WebSocket
- *   - Receives annotated frames + recognition results back
- *
- * In server camera mode (local only):
- *   - No camera access from browser
- *   - WebSocket receives frames broadcasted by the backend's recognition loop
- */
+function resolveTransportMode() {
+  const explicit = (import.meta.env.VITE_TRANSPORT_MODE || '').trim().toLowerCase();
+  if (explicit === 'http' || explicit === 'ws') return explicit;
+  const apiUrl = (import.meta.env.VITE_API_BASE_URL || '').trim();
+  const wsUrl = (import.meta.env.VITE_WS_URL || '').trim();
+  if (apiUrl && !apiUrl.startsWith('/') && !wsUrl) return 'http';
+  return 'http';
+}
+
 export function useAttendance() {
-  const [isConnected, setIsConnected] = useState(false);
+  const transportMode = resolveTransportMode();
+
   const [currentFrame, setCurrentFrame] = useState(null);
+  const [detectedFaces, setDetectedFaces] = useState([]);
+  const [frameSize, setFrameSize] = useState({ width: 640, height: 480 });
+  const [framesScanned, setFramesScanned] = useState(0);
   const [recognizedStudents, setRecognizedStudents] = useState([]);
   const [sessionInfo, setSessionInfo] = useState(null);
-  const [isSessionActive, setIsSessionActive] = useState(false);
   const [cameraError, setCameraError] = useState(null);
 
   const wsRef = useRef(null);
-  const localVideoRef = useRef(null);       // <video> element for local webcam preview
-  const canvasRef = useRef(null);           // offscreen canvas for frame capture
-  const streamRef = useRef(null);           // MediaStream from getUserMedia
-  const frameIntervalRef = useRef(null);    // setInterval handle for frame sending
+  const localVideoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const streamRef = useRef(null);
+  const frameIntervalRef = useRef(null);
+  const inFlightRef = useRef(false);
+  const activeSessionIdRef = useRef(null);
 
-  // ── WebSocket connection ──────────────────────────────────
+  const mergeRecognized = useCallback((incomingList = []) => {
+    setRecognizedStudents((prev) => {
+      const map = new Map(prev.map((s) => [s.registrationNumber, s]));
+      for (const item of incomingList) {
+        if (!item?.registrationNumber) continue;
+        if (!map.has(item.registrationNumber)) {
+          map.set(item.registrationNumber, item);
+        }
+      }
+      return Array.from(map.values());
+    });
+  }, []);
 
-  const connect = useCallback(() => {
+  const addRecognizedStudent = useCallback((student) => {
+    if (!student?.registrationNumber) return;
+    setRecognizedStudents((prev) => {
+      const filtered = prev.filter((s) => s.registrationNumber !== student.registrationNumber);
+      return [student, ...filtered];
+    });
+  }, []);
+
+  const connect = useCallback((sessionId = null) => {
+    if (transportMode === 'http') {
+      return;
+    }
+
+    const token = localStorage.getItem('smartattend_token');
+    if (!token) {
+      return;
+    }
+
+    const explicitWs = (import.meta.env.VITE_WS_URL || '').trim();
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const isLocalhost =
-      window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1';
-    // On localhost, Vite proxies /ws to backend; on production, connect directly
-    const wsHost = isLocalhost
-      ? window.location.host
-      : window.location.host; // Same host in single-container deployment
-    const wsUrl = `${protocol}//${wsHost}/ws/attendance`;
+    const baseWs = explicitWs || `${protocol}//${window.location.host}/ws/attendance`;
+    const params = new URLSearchParams({ token });
+    if (sessionId) params.set('sessionId', sessionId);
+    const wsUrl = `${baseWs}?${params.toString()}`;
+
+    if (wsRef.current) {
+      wsRef.current.close();
+    }
 
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
-    ws.binaryType = 'arraybuffer'; // Enable binary frame receiving
-
-    ws.onopen = () => {
-      console.log('WebSocket connected');
-      setIsConnected(true);
-    };
+    ws.binaryType = 'arraybuffer';
 
     ws.onmessage = (event) => {
       try {
         const message = JSON.parse(event.data);
-
         switch (message.type) {
           case 'frame':
-            setCurrentFrame(message.data.frame);
-            setSessionInfo(message.data.sessionInfo);
+            setCurrentFrame(message.data.frame || null);
+            setDetectedFaces(message.data.faces || []);
             if (message.data.sessionInfo) {
-              setIsSessionActive(message.data.sessionInfo.status === 'active');
+              setSessionInfo(message.data.sessionInfo);
             }
             break;
-
           case 'student_recognized':
-            setRecognizedStudents((prev) => {
-              const exists = prev.find(
-                (s) => s.registrationNumber === message.data.registrationNumber
-              );
-              if (exists) return prev;
-              return [message.data, ...prev];
-            });
+            addRecognizedStudent(message.data);
             break;
-
           case 'session_end':
-            setIsSessionActive(false);
             setCurrentFrame(null);
+            setDetectedFaces([]);
             break;
-
           default:
             break;
         }
       } catch {
-        // Binary frame echoes or non-JSON messages — safely ignored
+        // ignore non-JSON
       }
     };
 
-    ws.onclose = () => {
-      console.log('WebSocket disconnected');
-      setIsConnected(false);
-    };
-
-    ws.onerror = (err) => {
-      console.error('WebSocket error:', err);
-    };
-  }, []);
+    ws.onerror = (err) => console.error('WebSocket error:', err);
+  }, [transportMode, addRecognizedStudent]);
 
   const disconnect = useCallback(() => {
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
-    setIsConnected(false);
   }, []);
 
-  // ── Browser camera streaming ──────────────────────────────
-
-  /**
-   * Start the browser's USB webcam and stream JPEG frames to the backend.
-   * Call this when the attendance session starts.
-   */
-  const startBrowserCamera = useCallback(async () => {
+  const startBrowserCamera = useCallback(async (sessionId = null) => {
     setCameraError(null);
+    setFramesScanned(0);
+    activeSessionIdRef.current = sessionId;
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
@@ -119,44 +124,94 @@ export function useAttendance() {
 
       streamRef.current = stream;
 
-      // Attach to local <video> element if ref is set
       if (localVideoRef.current) {
         localVideoRef.current.srcObject = stream;
         await localVideoRef.current.play().catch(() => {});
       }
 
-      // Create offscreen canvas for frame extraction
       const canvas = document.createElement('canvas');
-      canvas.width = 640;
-      canvas.height = 480;
       canvasRef.current = canvas;
 
-      // Send frames at ~10fps over WebSocket
-      frameIntervalRef.current = setInterval(() => {
-        const ws = wsRef.current;
-        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const intervalMs = transportMode === 'http' ? 220 : 120;
 
+      frameIntervalRef.current = setInterval(() => {
         const video = localVideoRef.current;
-        if (!video || video.readyState < 2) return; // Not ready
+        if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+        const sid = activeSessionIdRef.current;
+        if (!sid) return;
+
+        // Preserve natural webcam aspect ratio (never squish 16:9 into 4:3)
+        const targetW = Math.min(640, video.videoWidth);
+        const targetH = Math.round((video.videoHeight / video.videoWidth) * targetW);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+          setFrameSize({ width: targetW, height: targetH });
+        }
 
         const ctx = canvas.getContext('2d');
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+
+        if (transportMode === 'ws') {
+          const ws = wsRef.current;
+          if (!ws || ws.readyState !== WebSocket.OPEN) return;
+          canvas.toBlob(
+            (blob) => {
+              if (!blob) return;
+              blob.arrayBuffer().then((buf) => {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(buf);
+                }
+              });
+            },
+            'image/jpeg',
+            0.8
+          );
+          return;
+        }
+
+        if (inFlightRef.current) return;
+        inFlightRef.current = true;
 
         canvas.toBlob(
-          (blob) => {
-            if (!blob) return;
-            blob.arrayBuffer().then((buf) => {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(buf);
+          async (blob) => {
+            if (!blob) {
+              inFlightRef.current = false;
+              return;
+            }
+            try {
+              const data = await recognizeFrame(sid, blob, false);
+              setFramesScanned((c) => c + 1);
+              if (data.frameWidth && data.frameHeight) {
+                setFrameSize({ width: data.frameWidth, height: data.frameHeight });
               }
-            });
+              setDetectedFaces(data.faces || []);
+              if (data.sessionInfo) {
+                setSessionInfo(data.sessionInfo);
+              }
+              if (Array.isArray(data.recognizedStudents) && data.recognizedStudents.length > 0) {
+                mergeRecognized(data.recognizedStudents);
+              } else if (Array.isArray(data.newlyMarked) && data.newlyMarked.length > 0) {
+                mergeRecognized(data.newlyMarked);
+              }
+              if (data.sessionActive === false) {
+                if (frameIntervalRef.current) {
+                  clearInterval(frameIntervalRef.current);
+                  frameIntervalRef.current = null;
+                }
+              }
+            } catch (err) {
+              console.warn('Frame recognition error:', err?.response?.data?.detail || err.message);
+            } finally {
+              inFlightRef.current = false;
+            }
           },
           'image/jpeg',
-          0.75 // 75% quality — good balance of quality vs bandwidth
+          0.8
         );
-      }, 100); // 10fps
+      }, intervalMs);
 
-      console.log('Browser camera started, streaming frames to backend');
+      return true;
     } catch (err) {
       const msg =
         err.name === 'NotAllowedError'
@@ -165,15 +220,19 @@ export function useAttendance() {
           ? 'No camera found. Please connect a USB webcam.'
           : `Camera error: ${err.message}`;
       setCameraError(msg);
-      console.error('Camera error:', err);
+      throw new Error(msg);
     }
+  }, [transportMode, mergeRecognized]);
+
+  const setActiveSessionId = useCallback((sessionId) => {
+    activeSessionIdRef.current = sessionId;
   }, []);
 
-  /**
-   * Stop streaming and release the webcam.
-   * Call this when the session stops.
-   */
   const stopBrowserCamera = useCallback(() => {
+    activeSessionIdRef.current = null;
+    inFlightRef.current = false;
+    setDetectedFaces([]);
+
     if (frameIntervalRef.current) {
       clearInterval(frameIntervalRef.current);
       frameIntervalRef.current = null;
@@ -187,19 +246,17 @@ export function useAttendance() {
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = null;
     }
-
-    console.log('Browser camera stopped');
   }, []);
 
   const resetSession = useCallback(() => {
     setRecognizedStudents([]);
     setCurrentFrame(null);
+    setDetectedFaces([]);
+    setFramesScanned(0);
     setSessionInfo(null);
-    setIsSessionActive(false);
     setCameraError(null);
   }, []);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       stopBrowserCamera();
@@ -208,13 +265,19 @@ export function useAttendance() {
   }, [stopBrowserCamera, disconnect]);
 
   return {
-    isConnected,
+    transportMode,
     currentFrame,
+    detectedFaces,
+    frameSize,
+    framesScanned,
     recognizedStudents,
     sessionInfo,
-    isSessionActive,
     cameraError,
-    localVideoRef,   // Attach to a <video> element in the component
+    localVideoRef,
+    setSessionInfo,
+    setActiveSessionId,
+    addRecognizedStudent,
+    mergeRecognized,
     connect,
     disconnect,
     startBrowserCamera,

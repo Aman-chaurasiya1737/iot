@@ -12,7 +12,6 @@ For each student folder (named by Registration Number), it:
 Skips regeneration if the .npy file is newer than all source images.
 """
 
-import os
 import logging
 import numpy as np
 from pathlib import Path
@@ -201,9 +200,3 @@ class EmbeddingGenerator:
         logger.info("=" * 60)
 
         return results
-
-    def get_embedding_count(self) -> int:
-        """Count existing embedding files."""
-        if not self.embeddings_dir.exists():
-            return 0
-        return len(list(self.embeddings_dir.glob("*.npy")))

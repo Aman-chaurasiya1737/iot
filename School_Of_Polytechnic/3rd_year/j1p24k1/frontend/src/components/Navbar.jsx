@@ -6,17 +6,18 @@ import {
   Box,
   Avatar,
   Chip,
+  IconButton,
 } from '@mui/material';
 import {
   Logout as LogoutIcon,
   FaceRetouchingNatural as FaceIcon,
-  AdminPanelSettings as AdminIcon,
+  Menu as MenuIcon,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { logoutUser } from '../services/authService';
 
-export default function Navbar() {
+export default function Navbar({ onMenuToggle }) {
   const { user, role } = useAuth();
   const navigate = useNavigate();
 
@@ -36,8 +37,19 @@ export default function Navbar() {
         boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
       }}
     >
-      <Toolbar sx={{ gap: 2 }}>
-        {/* Logo */}
+      <Toolbar sx={{ gap: 1.5 }}>
+        {onMenuToggle && (
+          <IconButton
+            color="inherit"
+            aria-label="open navigation menu"
+            edge="start"
+            onClick={onMenuToggle}
+            sx={{ display: { md: 'none' } }}
+          >
+            <MenuIcon />
+          </IconButton>
+        )}
+
         <Box
           sx={{ display: 'flex', alignItems: 'center', gap: 1, cursor: 'pointer' }}
           onClick={() => {
@@ -62,14 +74,14 @@ export default function Navbar() {
         <Box sx={{ flexGrow: 1 }} />
 
         {user && (
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
             <Chip
               label={
                 role === 'admin'
-                  ? '🛡️ Admin'
+                  ? 'Admin'
                   : role === 'teacher'
-                  ? '👨‍🏫 Teacher'
-                  : '🎓 Student'
+                  ? 'Teacher'
+                  : 'Student'
               }
               size="small"
               sx={{
@@ -106,7 +118,7 @@ export default function Navbar() {
 
             <Box sx={{ display: { xs: 'none', md: 'block' } }}>
               <Typography variant="body2" sx={{ color: '#0f172a', fontWeight: 600, lineHeight: 1.2 }}>
-                {user.name || (role === 'teacher' ? 'Prof. Sharma' : (role === 'admin' ? 'System Administrator' : 'Student'))}
+                {user.name || 'User'}
               </Typography>
               <Typography variant="caption" sx={{ color: '#64748b' }}>
                 {user.registrationNumber ? `ID: ${user.registrationNumber}` : user.email}
