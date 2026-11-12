@@ -517,6 +517,64 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertEqual(me_res.status_code, 200)
         self.assertEqual(me_res.json()["registrationNumber"], "12409901")
 
+    def test_teacher_create_and_launch_scheduled_class(self):
+        t1_headers = self._auth_header(self._login("12345", "Ritesh@1234"))
+        t2_headers = self._auth_header(self._login("54321", "Second@1234"))
+
+        # Reject invalid time window (endTime <= startTime)
+        bad_res = self.client.post(
+            "/api/subjects/",
+            headers=t1_headers,
+            json={
+                "subjectName": "Computer Networks",
+                "topic": "TCP Congestion Control",
+                "classDate": "2026-11-12",
+                "startTime": "11:00",
+                "endTime": "10:00",
+            },
+        )
+        self.assertEqual(bad_res.status_code, 400, bad_res.text)
+
+        # Create scheduled 1-hour class without providing subjectId
+        create_res = self.client.post(
+            "/api/subjects/",
+            headers=t1_headers,
+            json={
+                "subjectName": "Computer Networks",
+                "topic": "TCP Congestion Control",
+                "classDate": "2026-11-12",
+                "startTime": "10:00",
+                "endTime": "11:00",
+            },
+        )
+        self.assertEqual(create_res.status_code, 200, create_res.text)
+        sub = create_res.json()["subject"]
+        sid = sub["subjectId"]
+        self.assertEqual(sub["subjectName"], "Computer Networks")
+        self.assertEqual(sub["topic"], "TCP Congestion Control")
+        self.assertEqual(sub["classDate"], "2026-11-12")
+        self.assertEqual(sub["startTime"], "10:00")
+        self.assertEqual(sub["endTime"], "11:00")
+        self.assertEqual(sub["durationMinutes"], 60)
+        self.assertEqual(sub["teacherId"], "12345")
+
+        # Launch attendance session for newly created class
+        start_res = self.client.post(
+            "/api/attendance/start",
+            headers=t1_headers,
+            json={"subjectId": sid},
+        )
+        self.assertEqual(start_res.status_code, 200, start_res.text)
+        self.assertEqual(start_res.json()["session"]["topic"], "TCP Congestion Control")
+
+        # Another teacher cannot delete t1's class
+        forbid_del = self.client.delete(f"/api/subjects/{sid}", headers=t2_headers)
+        self.assertEqual(forbid_del.status_code, 403)
+
+        # Owning teacher can delete their class
+        own_del = self.client.delete(f"/api/subjects/{sid}", headers=t1_headers)
+        self.assertEqual(own_del.status_code, 200, own_del.text)
+
 
 if __name__ == "__main__":
     unittest.main()

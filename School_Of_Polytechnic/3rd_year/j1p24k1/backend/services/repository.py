@@ -400,6 +400,12 @@ class DataRepository:
             "subjectName": str(subject_data.get("subjectName", "")).strip(),
             "teacherId": str(subject_data.get("teacherId", "")).strip(),
             "code": str(subject_data.get("code") or sid).strip(),
+            "topic": str(subject_data.get("topic") or "").strip(),
+            "classDate": subject_data.get("classDate"),
+            "startTime": subject_data.get("startTime"),
+            "endTime": subject_data.get("endTime"),
+            "durationMinutes": subject_data.get("durationMinutes"),
+            "createdAt": subject_data.get("createdAt"),
         }
         db.collection(self.COL_SUBJECTS).document(sid).set(record, merge=True)
         return record

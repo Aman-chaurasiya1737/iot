@@ -43,16 +43,22 @@ async def create_subject(
     subject: SubjectCreate,
     user=Depends(require_role("teacher")),
 ):
-    """Create a new subject (admins can assign any professor; teachers create for themselves)."""
+    """Create a new subject or scheduled class (admins assign any professor; teachers create for themselves)."""
     payload = subject.model_dump(by_alias=True)
     if user["role"] != "admin":
         payload["teacherId"] = user.get("registrationNumber") or user["uid"]
     try:
         result = SubjectService.create(payload)
-        return {"success": True, "message": "Subject created", "subject": result}
+        return {"success": True, "message": "Class created successfully", "subject": result}
     except ValueError as exc:
-        status = 404 if "does not exist" in str(exc) else 409
-        raise HTTPException(status_code=status, detail=str(exc))
+        msg = str(exc)
+        if "does not exist" in msg:
+            status = 404
+        elif "already exists" in msg:
+            status = 409
+        else:
+            status = 400
+        raise HTTPException(status_code=status, detail=msg)
 
 
 @router.put("/{subject_id}")
@@ -66,17 +72,22 @@ async def update_subject(
         result = SubjectService.update(subject_id, body.model_dump(by_alias=True, exclude_none=True))
         return {"success": True, "message": "Subject updated", "subject": result}
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        status = 404 if "not found" in str(exc) or "does not exist" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc))
 
 
 @router.delete("/{subject_id}")
 async def delete_subject(
     subject_id: str,
-    user=Depends(require_role("admin")),
+    user=Depends(require_role("teacher")),
 ):
-    """Delete a subject (admin only)."""
-    try:
-        SubjectService.delete(subject_id)
-        return MessageResponse(message=f"Subject {subject_id} deleted")
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    """Delete a subject/class (admins can delete any; teachers can delete only their own)."""
+    existing = SubjectService.get_by_id(subject_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"Subject {subject_id} not found")
+    if user["role"] != "admin":
+        teacher_id = user.get("registrationNumber") or user["uid"]
+        if existing.get("teacherId") not in {teacher_id, user.get("uid")}:
+            raise HTTPException(status_code=403, detail="You can only delete your own classes.")
+    SubjectService.delete(subject_id)
+    return MessageResponse(message=f"Subject {subject_id} deleted")

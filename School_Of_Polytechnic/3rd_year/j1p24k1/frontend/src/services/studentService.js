@@ -32,3 +32,11 @@ export const createSubject = async (subjectData) => {
   const response = await api.post('/subjects/', subjectData);
   return response.data;
 };
+
+/**
+ * Delete a subject/class.
+ */
+export const deleteSubject = async (subjectId) => {
+  const response = await api.delete(`/subjects/${subjectId}`);
+  return response.data;
+};

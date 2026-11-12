@@ -411,6 +411,12 @@ class LocalStore:
                 "subjectName": str(subject.get("subjectName", "")).strip(),
                 "teacherId": str(subject.get("teacherId", "")).strip(),
                 "code": str(subject.get("code") or sid).strip(),
+                "topic": str(subject.get("topic") or "").strip(),
+                "classDate": subject.get("classDate"),
+                "startTime": subject.get("startTime"),
+                "endTime": subject.get("endTime"),
+                "durationMinutes": subject.get("durationMinutes"),
+                "createdAt": subject.get("createdAt"),
             }
             self.data.setdefault("subjects", {})[sid] = record
             self._save()

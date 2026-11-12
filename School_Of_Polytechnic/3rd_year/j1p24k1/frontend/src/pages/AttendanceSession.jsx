@@ -297,6 +297,8 @@ export default function AttendanceSession() {
     }
   };
 
+  const selectedSubjectMeta = subjects.find((s) => s.subjectId === subjectId);
+
   return (
     <Box sx={{ pb: 4 }}>
       <Box
@@ -318,6 +320,16 @@ export default function AttendanceSession() {
           <Typography variant="body2" sx={{ color: '#64748b', mt: 0.5 }}>
             InsightFace real-time recognition via browser webcam ({transportMode.toUpperCase()} mode).
           </Typography>
+          {selectedSubjectMeta && (selectedSubjectMeta.topic || selectedSubjectMeta.classDate) && (
+            <Typography variant="caption" sx={{ color: '#0369a1', fontWeight: 600, display: 'block', mt: 0.5 }}>
+              {selectedSubjectMeta.topic ? `Topic: ${selectedSubjectMeta.topic}` : ''}
+              {selectedSubjectMeta.topic && selectedSubjectMeta.classDate ? ' • ' : ''}
+              {selectedSubjectMeta.classDate ? `${selectedSubjectMeta.classDate}` : ''}
+              {selectedSubjectMeta.startTime && selectedSubjectMeta.endTime
+                ? ` (${selectedSubjectMeta.startTime} – ${selectedSubjectMeta.endTime})`
+                : ''}
+            </Typography>
+          )}
         </Box>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>

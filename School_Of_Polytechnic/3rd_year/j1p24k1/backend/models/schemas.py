@@ -107,22 +107,30 @@ class ProfessorUpdate(BaseModel):
 # ── Subjects ─────────────────────────────────────────────────
 
 class SubjectCreate(BaseModel):
-    """Request body for creating a new subject."""
+    """Request body for creating a new subject or scheduled class."""
 
     model_config = ConfigDict(populate_by_name=True)
 
-    subject_id: str = Field(..., alias="subjectId", min_length=2, max_length=24)
+    subject_id: Optional[str] = Field(default=None, alias="subjectId", max_length=24)
     subject_name: str = Field(..., alias="subjectName", min_length=2, max_length=150)
-    teacher_id: str = Field(..., alias="teacherId", min_length=1, max_length=32)
+    teacher_id: Optional[str] = Field(default=None, alias="teacherId", max_length=32)
+    topic: str = Field(default="", max_length=250)
+    class_date: Optional[str] = Field(default=None, alias="classDate", max_length=20)
+    start_time: Optional[str] = Field(default=None, alias="startTime", max_length=10)
+    end_time: Optional[str] = Field(default=None, alias="endTime", max_length=10)
 
 
 class SubjectUpdate(BaseModel):
-    """Request body for updating a subject."""
+    """Request body for updating a subject or scheduled class."""
 
     model_config = ConfigDict(populate_by_name=True)
 
     subject_name: Optional[str] = Field(default=None, alias="subjectName", min_length=2, max_length=150)
     teacher_id: Optional[str] = Field(default=None, alias="teacherId", min_length=1, max_length=32)
+    topic: Optional[str] = Field(default=None, max_length=250)
+    class_date: Optional[str] = Field(default=None, alias="classDate", max_length=20)
+    start_time: Optional[str] = Field(default=None, alias="startTime", max_length=10)
+    end_time: Optional[str] = Field(default=None, alias="endTime", max_length=10)
 
 
 # ── Attendance ───────────────────────────────────────────────

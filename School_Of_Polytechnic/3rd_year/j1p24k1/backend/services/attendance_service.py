@@ -239,6 +239,8 @@ class AttendanceService:
         session_doc = {
             "sessionId": session_id,
             "subjectId": sid,
+            "subjectName": subject.get("subjectName", sid),
+            "topic": subject.get("topic", ""),
             "teacherId": teacher_id,
             "startTime": now.isoformat(),
             "endTime": expires_at.isoformat(),
