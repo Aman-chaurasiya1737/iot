@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/subjects", tags=["Subjects"])
 
 
+@router.get("", include_in_schema=False)
 @router.get("/")
 async def get_all_subjects(
     teacher_id: Optional[str] = Query(None, alias="teacherId"),
@@ -38,6 +39,7 @@ async def get_subject(
     return {"success": True, "subject": subject}
 
 
+@router.post("", include_in_schema=False)
 @router.post("/")
 async def create_subject(
     subject: SubjectCreate,

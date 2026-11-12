@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/students", tags=["Students"])
 
 
+@router.get("", include_in_schema=False)
 @router.get("/")
 async def get_all_students(
     user=Depends(require_role("teacher")),
@@ -43,6 +44,7 @@ async def get_student(
     return {"success": True, "student": student}
 
 
+@router.post("", include_in_schema=False)
 @router.post("/")
 async def create_student(
     student: StudentCreate,

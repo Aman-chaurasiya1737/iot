@@ -1,8 +1,8 @@
 # AWS Lambda Container Image for Smart Attendance System (API + InsightFace AI)
-FROM public.ecr.aws/lambda/python:3.11
+FROM public.ecr.aws/lambda/python:3.12
 
-# System libs required for InsightFace / ONNX Runtime / build wheels if needed
-RUN yum install -y gcc gcc-c++ libgomp && yum clean all
+# System libs required for InsightFace / ONNX Runtime / OpenCV
+RUN dnf install -y gcc gcc-c++ libgomp mesa-libGL glib2 && dnf clean all
 
 # Install Python dependencies into Lambda task root
 COPY backend/requirements.txt ${LAMBDA_TASK_ROOT}/backend/requirements.txt

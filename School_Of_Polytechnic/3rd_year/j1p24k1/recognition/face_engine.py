@@ -11,6 +11,7 @@ Optimized for both local GPU/CPU and serverless AWS Lambda containers:
 """
 
 import logging
+import os
 import threading
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -75,7 +76,8 @@ class FaceEngine:
                     f"(det_size={self.det_size}, providers={providers})"
                 )
 
-                self._app = FaceAnalysis(name=self.model_name, providers=providers)
+                root_dir = os.environ.get("INSIGHTFACE_HOME") or os.path.expanduser("~/.insightface")
+                self._app = FaceAnalysis(name=self.model_name, root=root_dir, providers=providers)
                 self._app.prepare(
                     ctx_id=ctx_id,
                     det_size=self.det_size,

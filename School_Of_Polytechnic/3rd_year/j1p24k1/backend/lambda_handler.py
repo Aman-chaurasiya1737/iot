@@ -24,5 +24,12 @@ def handler(event: Dict[str, Any], context: Any) -> Any:
         logger.info("Lambda warmup ping acknowledged")
         return {"statusCode": 200, "body": "warm"}
 
+    # Lambda Function URL / API Gateway HTTP v2 path normalization:
+    # Ensure Mangum receives rawPath (preserving trailing slashes or queries) if present
+    if "rawPath" in event and "requestContext" in event and isinstance(event.get("requestContext"), dict):
+        http_ctx = event["requestContext"].get("http")
+        if isinstance(http_ctx, dict):
+            http_ctx["path"] = event["rawPath"]
+
     return _asgi_handler(event, context)
 
