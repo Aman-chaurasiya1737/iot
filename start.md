@@ -3,13 +3,11 @@
 ## Option A — Docker (Recommended for deployment)
 
 ```powershell
-cd C:\Users\aman1\Desktop\IoT
-
-# Build and start
+# From the project root folder
 docker compose up --build
 
 # Open browser at:
-# http://localhost:8d000
+# http://localhost:8000
 ```
 
 > Press `Ctrl+C` to stop. Data (dataset, embeddings, logs) persists via mounted volumes.
@@ -18,17 +16,46 @@ docker compose up --build
 
 ## Option B — Local Development (two terminals)
 
+### First-Time Setup (Virtual Environment & Dependencies)
+
+Run these commands once from the **project root folder**:
+
+**Windows (PowerShell):**
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt
+
+cd frontend
+npm install
+cd ..
+```
+> If PowerShell blocks script execution, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` first, or use Command Prompt with `.venv\Scripts\activate.bat`.
+
+**macOS / Linux:**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r backend/requirements.txt
+
+cd frontend
+npm install
+cd ..
+```
+
 ### Terminal 1 — Backend
 
 ```powershell
-cd C:\Users\aman1\Desktop\IoT\backend
+# Activate .venv first if opening a new terminal:
+# Windows: .venv\Scripts\Activate.ps1   |   macOS/Linux: source .venv/bin/activate
+cd backend
 python -m uvicorn main:app --reload
 ```
 
 ### Terminal 2 — Frontend
 
 ```powershell
-cd C:\Users\aman1\Desktop\IoT\frontend
+cd frontend
 npm run dev
 ```
 
