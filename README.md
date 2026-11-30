@@ -59,7 +59,7 @@ An AI-powered attendance management system that uses face recognition to automat
 ## 📁 Project Structure
 
 ```
-j1p24k1/
+IoT/
 ├── backend/                    # FastAPI backend
 │   ├── main.py                 # App entry point + WebSocket
 │   ├── config.py               # Settings (from .env)
@@ -132,7 +132,7 @@ j1p24k1/
 ### 1. Clone & Navigate
 
 ```bash
-cd C:\Users\aman1\Desktop\IoT\School_Of_Polytechnic\3rd_year\j1p24k1
+cd C:\Users\aman1\Desktop\IoT
 ```
 
 ### 2. Firebase Setup

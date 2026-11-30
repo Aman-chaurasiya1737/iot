@@ -3,7 +3,7 @@
 ## Option A — Docker (Recommended for deployment)
 
 ```powershell
-cd C:\Users\aman1\Desktop\IoT\School_Of_Polytechnic\3rd_year\j1p24k1
+cd C:\Users\aman1\Desktop\IoT
 
 # Build and start
 docker compose up --build
@@ -21,14 +21,14 @@ docker compose up --build
 ### Terminal 1 — Backend
 
 ```powershell
-cd C:\Users\aman1\Desktop\IoT\School_Of_Polytechnic\3rd_year\j1p24k1\backend
+cd C:\Users\aman1\Desktop\IoT\backend
 python -m uvicorn main:app --reload
 ```
 
 ### Terminal 2 — Frontend
 
 ```powershell
-cd C:\Users\aman1\Desktop\IoT\School_Of_Polytechnic\3rd_year\j1p24k1\frontend
+cd C:\Users\aman1\Desktop\IoT\frontend
 npm run dev
 ```
 
